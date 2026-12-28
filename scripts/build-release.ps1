@@ -11,6 +11,11 @@ try {
     if($LASTEXITCODE -ne 0){throw 'Hook build failed'}
     Copy-Item -LiteralPath (Join-Path $root 'dist\QuotaDeckHook.exe') -Destination (Join-Path $root 'dist\QuotaDeck\QuotaDeckHook.exe')
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $root 'dist\QuotaDeck\README.md')
+    $observer=Join-Path $root 'dist\QuotaDeck\observer\quotadeck'
+    New-Item -ItemType Directory -Force $observer | Out-Null
+    foreach($module in @('__init__.py','model.py','storage.py','telemetry.py','fcc_observer.py')){
+        Copy-Item -LiteralPath (Join-Path $root ('quotadeck\'+$module)) -Destination $observer
+    }
     $version=(& $Python -c 'from quotadeck import __version__;print(__version__)').Trim()
     if($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid package version'}
     $archive=Join-Path $root ('dist\QuotaDeck-v'+$version+'-windows-x64.zip')

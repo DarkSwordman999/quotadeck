@@ -18,6 +18,28 @@ except ImportError:
 
 @unittest.skipIf(QApplication is None, "Qt dependency not installed")
 class WidgetTests(unittest.TestCase):
+    def test_observation_refreshes_open_model_table(self):
+        import time
+        from quotadeck.telemetry import save_observation
+        app=QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)
+            w=Window(root,auto_refresh=False)
+            try:
+                row=ModelRow("Groq","observed-test",provider_id="groq")
+                snap=Snapshot("fcc","ok","fixture",models=(row,))
+                w._observed("fcc",snap)
+                dlg=ModelDialog(w,w.snapshots["fcc"],RU,w)
+                self.assertEqual(dlg.table.item(0,4).text(),"—")
+                save_observation(root,"groq",row.model,{"x-ratelimit-limit-tokens":"100","x-ratelimit-remaining-tokens":"75"},time.time())
+                w.sync_observer()
+                app.processEvents()
+                self.assertIn("75",dlg.table.item(0,4).text())
+                self.assertIn("75 / 100",dlg.table.item(0,5).text())
+                dlg.close()
+            finally:
+                w.close()
+
     def test_resizing_and_demo(self):
         app = QApplication.instance() or QApplication([])
         app.setStyleSheet(STYLESHEET)

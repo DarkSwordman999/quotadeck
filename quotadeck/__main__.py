@@ -18,6 +18,7 @@ def main():
             "demo",
             "demo-widget",
             "snapshot",
+            "fcc-observe",
             "claude-hook",
             "install-claude-hook",
             "remove-claude-hook",
@@ -32,9 +33,15 @@ def main():
         print(install_hook())
     elif args.command == "remove-claude-hook":
         print(uninstall_hook())
+    elif args.command == "fcc-observe":
+        from .fcc_launch import start_observed_fcc
+        start_observed_fcc(Settings.load(data_dir()).fcc_port)
     elif args.command == "snapshot":
         root = data_dir()
         results = collect_all(Settings.load(root), root)
+        if "fcc" in results:
+            from .telemetry import merge_observations
+            results["fcc"] = merge_observations(results["fcc"], root)
         print(
             json.dumps(
                 {key: value.to_dict() for key, value in results.items()},

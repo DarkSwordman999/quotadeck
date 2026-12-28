@@ -48,6 +48,7 @@ class Metric:
     reset_at: int | None = None
     kind: str = "unknown"
     note: str = ""
+    valid_until: float | None = None
 
     def __post_init__(self):
         if self.kind not in {
@@ -75,9 +76,8 @@ class Metric:
         return min(100.0, max(0.0, 100.0 * self.remaining / self.limit))
 
     def expired(self, now=None):
-        return self.reset_at is not None and self.reset_at <= (
-            time.time() if now is None else now
-        )
+        now = time.time() if now is None else now
+        return any(deadline is not None and deadline <= now for deadline in (self.reset_at, self.valid_until))
 
     @classmethod
     def percent(cls, title, scope, used, reset=None, kind="quota", note=""):

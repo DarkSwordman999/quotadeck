@@ -45,3 +45,18 @@ The local status API exposes configured providers and cached model IDs. The UI l
 ## Quota availability in 0.2.2
 
 A zero remainder in any current quota window marks its scope as exhausted, even if another window remains positive. All-known-exhausted is shown only when every confirmed window is zero; a strict all-limits-exhausted warning requires no unknown scopes, windows or model quotas. Stale/expired values are unknown, context/usage are not subscription quotas. Model-level availability is computed only from explicitly matching provider/model quota telemetry, never from a shared account window, model catalog or selected route. The FCC catalog can filter remaining, exhausted and unknown models. A reported positive balance is not a request-success guarantee.
+
+
+## Опциональное наблюдение FCC: реальные остатки на обычном трафике
+
+FCC 6.19.56 не возвращает квоты в `/admin/api/status`. Поэтому заголовки извлекаются из штатного HTTP-ответа в добровольно запущенном процессе FCC (существующее uv-окружение). Не изменяем installed package, конфигурацию, TLS, маршрут или тело запроса; не запускаем модель для диагностики. Наблюдатель совместим с AsyncClient из httpx2 и httpx, ошибки наблюдателя не меняют результат запроса.
+
+| Провайдер | Окно | Источник |
+|---|---|---|
+| Groq | RPD (запросы), TPM (токены) | [Официальные rate limit headers](https://console.groq.com/docs/rate-limits) |
+| SambaNova | RPM/RPD (запросы) | [Официальные rate limits](https://docs.sambanova.ai/docs/en/models/rate-limits) |
+| Mistral | Явно названные пары limit/remaining для RPS/RPM/TPM и токенов за месяц, если действительно получены | [Ограничения API](https://docs.mistral.ai/resources/known-limitations) |
+
+Иные сервисы (Agnes, Hugging Face, Gemini, Cloudflare и локальные модели) не получают воображаемую квоту: их каталоги и состояние сохраняются, но точный остаток требует соответствующего источника. Ограничения публичных тарифов не подменяют остаток личной подписки. Наблюдатель использует только список разрешённых HTTPS-хостов и обычный endpoint chat completions, учитывает ответы 2xx/429, отвергает переход на другой URL. Локальный JSON содержит идентификатор провайдера/модели, время и только допустимые числовые заголовки. Срок свежести максимум 60 сек, данные не используются для оценки других моделей, не суммируются; пул может быть общим. Наблюдения обновляются локально каждые 3 сек, не увеличивая сетевые запросы. История не отправляется за пределы компьютера.
+
+Проверки: unit-тесты для точных остатка/лимита, исчерпания/сброса, отсутствующих/неверных/неизвестных заголовков, безопасного и атомарного сохранения, изоляции моделей и источников, отказоустойчивости транспорта. Тестовые числа — фикстуры, не фактические показатели подписки.

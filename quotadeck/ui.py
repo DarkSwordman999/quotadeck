@@ -42,6 +42,8 @@ from .model import Metric, unavailable
 from .availability import quota_state, scoped_model_quotas, summarize
 from .storage import Settings, Cache, Vault, data_dir, atomic_json, read_json
 from .service import collect_all
+from .telemetry import merge_observations
+from .fcc_launch import start_observed_fcc
 from .claude_hook import install_hook, uninstall_hook
 
 STYLESHEET = """
@@ -396,8 +398,8 @@ class ModelDialog(QDialog):
         layout.addWidget(label_text(f"{text['models']} · {actual} · "+(f"Провайдеры {providers}" if ru else f"Providers {providers}"),"cardTitle"))
         layout.addWidget(muted(snapshot.note))
         if snapshot.provider=="fcc":
-            layout.addWidget(muted("Модель в каталоге не означает доступную квоту. FCC не публикует модельные лимиты; точные остатки проверяются у провайдера. Выбор меняет только отображение." if ru else
-                                   "Catalog presence does not prove availability. FCC does not expose per-model quotas; check the provider. Selection changes display only."))
+            layout.addWidget(muted("Каталог не равен квоте. Включите «FCC с учётом квот» в настройках: остаток появляется после обычного запроса, если провайдер отдаёт числовые заголовки. Пул может быть общим; выбор меняет только отображение." if ru else
+                                   "Catalog is not quota. Enable FCC quota observation in settings: normal requests may expose numeric headers. Pools can be shared; selection changes display only."))
         filters=QHBoxLayout()
         self.provider=QComboBox()
         self.provider.addItem("Все провайдеры" if ru else "All providers",None)
@@ -422,24 +424,8 @@ class ModelDialog(QDialog):
             self.table.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(5,QHeaderView.Stretch)
-        for i,row in enumerate(self.rows):
-            metrics=model_quota(snapshot,row)
-            # Multiple windows cannot be combined into a single token balance.
-            percent=" · ".join(f"{title_for(m,text)}: {metric_value(m,text)}" for m in metrics) if metrics else "—"
-            tokens=" · ".join(token_amount(m,text) for m in metrics if m.unit.lower()=="tokens") or "— / —"
-            status={"active":"Текущий маршрут","catalog":"В каталоге","configured":"Каталог не получен"}.get(row.status,row.status) if ru else row.status
-            state=quota_state(snapshot,metrics)
-            model=("Каталог не получен" if ru else "No catalog") if row.status=="configured" else row.model
-            qstatus=quota_state_label(state,text)
-            if state=="unknown" and not metrics and snapshot.provider=="fcc":
-                qstatus=("Кеш / не опубликовано" if ru else "Cache / not reported") if snapshot.stale else ("Не опубликовано" if ru else "Not reported")
-            for j,value in enumerate((row.provider,model,status,qstatus,percent,tokens)):
-                item=QTableWidgetItem(value)
-                if j>=3:item.setToolTip(row.note)
-                if state=="exhausted" and j==3:
-                    from PySide6.QtGui import QColor
-                    item.setForeground(QColor("#ff414e"))
-                self.table.setItem(i,j,item)
+        self.text = text
+        self.populate_rows()
         layout.addWidget(self.table,1)
         self.provider.currentIndexChanged.connect(self.filter)
         self.availability.currentIndexChanged.connect(self.filter)
@@ -455,6 +441,40 @@ class ModelDialog(QDialog):
         close=QPushButton(text["close"]);close.clicked.connect(self.accept);buttons.addWidget(close)
         layout.addLayout(buttons)
         self.filter()
+        if controller and snapshot.provider=="fcc":
+            controller.telemetry_changed.connect(self.sync_telemetry)
+
+    def sync_telemetry(self):
+        current=self.controller.snapshots.get("fcc")
+        if current is None:
+            return
+        self.snapshot=current
+        # The catalogue is stable during a dialog session. Refresh all visible quota cells.
+        self.populate_rows()
+        self.filter()
+
+    def populate_rows(self):
+        snapshot=self.snapshot
+        text=self.text
+        ru=is_ru(text)
+        for i,row in enumerate(self.rows):
+            metrics=model_quota(snapshot,row)
+            # Multiple windows cannot be combined into a single token balance.
+            percent=" · ".join(f"{title_for(m,text)}: {metric_value(m,text)}" for m in metrics) if metrics else "—"
+            tokens=" · ".join(token_amount(m,text) for m in metrics if m.unit.lower()=="tokens") or "— / —"
+            status={"active":"Текущий маршрут","catalog":"В каталоге","configured":"Каталог не получен"}.get(row.status,row.status) if ru else row.status
+            state=quota_state(snapshot,metrics)
+            model=("Каталог не получен" if ru else "No catalog") if row.status=="configured" else row.model
+            qstatus=quota_state_label(state,text)
+            if state=="unknown" and not metrics and snapshot.provider=="fcc":
+                qstatus=("Кеш / не опубликовано" if ru else "Cache / not reported") if snapshot.stale else ("Не опубликовано" if ru else "Not reported")
+            for j,value in enumerate((row.provider,model,status,qstatus,percent,tokens)):
+                item=QTableWidgetItem(value)
+                if j>=3:item.setToolTip(" · ".join(m.note for m in metrics) or row.note)
+                if state=="exhausted" and j==3:
+                    from PySide6.QtGui import QColor
+                    item.setForeground(QColor("#ff414e"))
+                self.table.setItem(i,j,item)
 
     def filter(self,*_):
         q=self.search.text().casefold()
@@ -568,6 +588,8 @@ class FCCPicker(QWidget):
             if not metrics:
                 metrics=[Metric("Квота модели" if ru else "Model quota")]
             for m in metrics:self.quota_layout.addWidget(metric_widget(m,self.text,self.snapshot.stale,compact=self.compact))
+            if self.compact and any(m.valid_until is not None for m in metrics):
+                self.quota_layout.addWidget(muted("По последнему запросу · возможен общий пул" if ru else "Last request · possible shared pool"))
             if not any(m.unit.lower()=="tokens" for m in metrics) and self.compact:
                 self.quota_layout.addWidget(muted("Токены: — / —" if ru else "Tokens: — / —"))
 
@@ -999,10 +1021,24 @@ class SettingsDialog(QDialog):
                 "Claude uses the official statusline. No inference probe. Existing custom statusline is never overwritten."
             )
         )
+        observe = QPushButton("Запустить FCC с учётом квот" if is_ru(text) else "Start FCC with quota observation")
+        observe.setToolTip("Only normal traffic, no extra inference or credentials copied.")
+        observe.clicked.connect(self._observe_fcc)
+        layout.addWidget(observe)
+        layout.addWidget(muted("Groq · SambaNova · Mistral: реальные заголовки обычных запросов, если провайдер их публикует. Срок актуальности до 60 секунд." if is_ru(text) else "Groq · SambaNova · Mistral: actual headers on normal traffic, when provided; freshness up to 60 seconds."))
         save = QPushButton(text["apply"])
         save.setObjectName("primary")
         save.clicked.connect(self._save)
         layout.addWidget(save)
+
+    def _observe_fcc(self):
+        try:
+            self._observer_process = start_observed_fcc(self.port.value())
+            if self.parent() and hasattr(self.parent(),"refresh_now"):
+                QTimer.singleShot(4000,self.parent().refresh_now)
+            QMessageBox.information(self,"FCC","FCC запускается штатно. Следующие обычные запросы могут дать реальные остатки. Лимиты не суммируются; общий пул может быть совместным." if is_ru(self.text) else "FCC is starting normally. Subsequent requests may expose real rate-limit windows. Pools can be shared.")
+        except (OSError,ValueError,RuntimeError) as error:
+            QMessageBox.warning(self,"FCC",str(error)[:200])
 
     def _install(self):
         try:
@@ -1082,6 +1118,8 @@ class Window(QMainWindow):
         self.settings = Settings.load(self.root)
         self.cache = Cache(self.root)
         self.snapshots = self.cache.load()
+        self._fcc_base = self.snapshots.get('fcc')
+        self._telemetry_signature = None
         self.demo = demo
         if demo:
             from .demo import snapshots
@@ -1177,6 +1215,9 @@ class Window(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_now)
         self.timer.setInterval(self.settings.refresh_seconds * 1000)
+        self.observer_timer = QTimer(self)
+        self.observer_timer.setInterval(3000)
+        self.observer_timer.timeout.connect(self.sync_observer)
         self.resized = QTimer(self)
         self.resized.setSingleShot(True)
         self.resized.timeout.connect(self.reflow)
@@ -1206,6 +1247,7 @@ class Window(QMainWindow):
             self.footer.setText("DEMO · sample telemetry · not live account data")
         if auto_refresh:
             self.timer.start()
+            self.observer_timer.start()
             QTimer.singleShot(100, self.refresh_now)
 
     @property
@@ -1339,6 +1381,7 @@ class Window(QMainWindow):
     def quit_app(self):
         self.closing=True
         self.timer.stop()
+        self.observer_timer.stop()
         self.compact.save_layout()
         self.compact.hide()
         if self.availability_dialog:self.availability_dialog.close()
@@ -1351,6 +1394,21 @@ class Window(QMainWindow):
         if snapshot.status != "ok" and key in self.cache.rows:
             snapshot = self.cache.rows[key].as_stale(snapshot.note)
         self.snapshots[key] = snapshot
+        if key == 'fcc':
+            self._fcc_base = snapshot
+            self._telemetry_signature = None
+            self.sync_observer(redraw=False)
+
+    def sync_observer(self, redraw=True):
+        if self.demo or self._fcc_base is None or not self.settings.enabled.get('fcc'):
+            return
+        merged = merge_observations(self._fcc_base, self.root)
+        fingerprint = (merged, tuple(m.expired() for m in merged.metrics))
+        if fingerprint != self._telemetry_signature:
+            self._telemetry_signature = fingerprint
+            self.snapshots['fcc'] = merged
+            if redraw:
+                self.redraw()
 
     @Slot(object)
     def _finished(self, results):

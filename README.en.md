@@ -35,3 +35,8 @@ python -m unittest discover -s tests -v
 [Protocol implementation, actual verification, privacy and limitations](docs/PROVIDERS.md).
 
 Author: Vladislav Furaev.
+
+
+### Optional FCC rate-limit observation
+
+On Windows with FCC installed via uv, stop a running FCC server normally, then select **Start FCC with quota observation** in QuotaDeck settings (or run `python -m quotadeck fcc-observe`). This launches FCC in its existing environment; no files or credentials are changed. Ordinary Groq, SambaNova and Mistral API responses may expose exact rate-limit counts. The local widget picks them up every 3 seconds, and observations expire within 60 seconds or at reported window reset. Shared pools are not separate subscription balances; a model without actual headers remains unknown. No extra inference calls or message/credential storage.
