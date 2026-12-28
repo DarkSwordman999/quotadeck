@@ -117,3 +117,31 @@ class WidgetTests(unittest.TestCase):
             self.assertEqual(w.settings.fcc_display_provider,"")
             self.assertEqual(picker.selected_row().model,"model-1")
             w.close()
+
+
+    def test_prominent_availability_button_and_live_table(self):
+        app=QApplication.instance() or QApplication([])
+        app.setStyleSheet(STYLESHEET)
+        with tempfile.TemporaryDirectory() as work:
+            w=Window(Path(work),auto_refresh=False,demo=True)
+            w.show_widget()
+            app.processEvents()
+            self.assertIn("доступно",w.compact.availability_button.text())
+            self.assertTrue(w.compact.availability_button.isVisible())
+            w.compact.availability_button.click()
+            app.processEvents()
+            d=w.availability_dialog
+            self.assertTrue(d.isVisible())
+            self.assertGreater(d.row_counts["remaining"],0)
+            self.assertGreater(d.row_counts["exhausted"],0)
+            self.assertGreater(d.row_counts["unknown"],0)
+            remaining=d.tables["remaining"][0]
+            self.assertTrue(any("%" in remaining.item(i,2).text() for i in range(remaining.rowCount())))
+            w.snapshots={"codex":Snapshot("codex","ok","fixture",metrics=(
+                Metric.percent("5h","account",100),Metric.percent("7d","account",100)))}
+            w.redraw()
+            self.assertEqual(d.row_counts["remaining"],0)
+            self.assertIn("исчерпаны",d.summary.text())
+            w.show_availability()
+            self.assertEqual(d.tabs.currentIndex(),1)
+            d.hide();w.compact.hide();w.close()

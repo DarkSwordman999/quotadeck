@@ -222,6 +222,117 @@ def availability_hint(controller,compact=False):
     return "\n".join(lines),bool(a.exhausted and not a.remaining)
 
 
+class AvailabilityDialog(QDialog):
+    """One obvious place for the remaining/blocked/unknown quota decision."""
+    def __init__(self,controller):
+        super().__init__(None)
+        self.controller=controller
+        self.setWindowTitle("QuotaDeck · "+("Что ещё доступно" if is_ru(controller.text) else "What remains"))
+        self.setWindowFlag(Qt.WindowStaysOnTopHint,controller.settings.always_on_top)
+        self.resize(820,550)
+        self.setMinimumSize(580,360)
+        layout=QVBoxLayout(self);layout.setContentsMargins(15,13,15,13);layout.setSpacing(10)
+        ru=is_ru(controller.text)
+        layout.addWidget(label_text(("Что ещё доступно" if ru else "What remains")+(" · DEMO" if controller.demo else ""),"brand"))
+        layout.addWidget(muted("Остаток подтверждённых квот. Кеш, истёкшие окна и неизвестные лимиты не считаются доступными." if ru else
+                               "Reported quota remainder. Cached, expired and unknown limits are not counted as available."))
+        self.summary=label_text("","cardTitle");layout.addWidget(self.summary)
+        self.tabs=QTabWidget()
+        self.tables={}
+        for state,title in (
+            ("remaining","Есть остаток" if ru else "Reported remaining"),
+            ("exhausted","Исчерпано" if ru else "Exhausted"),
+            ("unknown","Неизвестно" if ru else "Unknown"),
+        ):
+            page=QWidget();v=QVBoxLayout(page);v.setContentsMargins(0,5,0,0)
+            table=QTableWidget(0,5)
+            table.setHorizontalHeaderLabels(["Источник / модель","Окно","Остаток","Статус","Сброс"] if ru else
+                                             ["Source / model","Window","Remaining","Status","Reset"])
+            table.setEditTriggers(QTableWidget.NoEditTriggers)
+            table.setAlternatingRowColors(True)
+            table.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
+            for i in (1,2,3,4):table.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeToContents)
+            table.verticalHeader().setVisible(False)
+            empty=muted("")
+            empty.setAlignment(Qt.AlignCenter)
+            v.addWidget(empty,1)
+            v.addWidget(table,1)
+            self.tables[state]=(table,title,empty)
+            self.tabs.addTab(page,title)
+        layout.addWidget(self.tabs,1)
+        footer=QHBoxLayout()
+        self.fcc_button=QPushButton("Все модели FCC" if ru else "All FCC models")
+        self.fcc_button.clicked.connect(self.open_fcc)
+        footer.addWidget(self.fcc_button)
+        refresh=QPushButton(controller.text["refresh"]);refresh.clicked.connect(controller.refresh_now)
+        footer.addWidget(refresh);footer.addStretch()
+        close=QPushButton(controller.text["close"]);close.clicked.connect(self.hide);footer.addWidget(close)
+        layout.addLayout(footer)
+        controller.telemetry_changed.connect(self.refresh)
+        self.refresh()
+
+    def open_fcc(self):
+        snap=self.controller.snapshots.get("fcc")
+        if snap:
+            ModelDialog(self,snap,self.controller.text,self.controller).exec()
+
+    def refresh(self):
+        c=self.controller;ru=is_ru(c.text)
+        hint,blocked=availability_hint(c)
+        self.summary.setText(hint)
+        self.summary.setStyleSheet("color:#ff414e;" if blocked else "")
+        rows={"remaining":[],"exhausted":[],"unknown":[]}
+        for key,on in c.settings.enabled.items():
+            if not on:continue
+            snap=c.snapshots.get(key)
+            name=c.settings.names[key]
+            groups={}
+            if snap:
+                for m in snap.metrics:
+                    if m.kind=="quota":groups.setdefault(m.scope,[]).append(m)
+            if not groups:
+                n=len(fcc_rows(snap)) if snap and key=="fcc" else 0
+                caption=f"{n} "+("моделей" if ru else "models") if n else "—"
+                message=("Кеш / источник недоступен" if ru else "Cached / source unavailable") if snap and (snap.stale or snap.status!="ok") else ("Квота не опубликована" if ru else "Quota not reported")
+                rows["unknown"].append((name,caption,"—",message,"—"))
+            else:
+                for scope,metrics in groups.items():
+                    state=quota_state(snap,metrics)
+                    label=name if scope in ("account","codex","key") else name+" · "+scope
+                    for m in metrics:
+                        current=snap.status=="ok" and not snap.stale and not m.expired()
+                        if not current or m.remaining is None:value="—"
+                        elif m.unit=="%":value=human(m.remaining,"%")
+                        else:
+                            value=human(m.remaining,m.unit)+" / "+human(m.limit,m.unit)+" "+m.unit
+                            if m.remaining_percent is not None:value+=" ("+human(m.remaining_percent,"%")+")"
+                        status=quota_state_label(state,c.text)
+                        if state=="exhausted" and current and m.remaining is not None and m.remaining>0:
+                            status="Другое окно исчерпано" if ru else "Another window exhausted"
+                        if not current:status="Кеш / истекло" if ru else "Cached / expired"
+                        rows[state].append((label,title_for(m,c.text),value,status,clock_text(m.reset_at)))
+                if key=="fcc":
+                    count=sum(quota_state(snap,model_quota(snap,r))=="unknown" for r in fcc_rows(snap))
+                    if count:
+                        rows["unknown"].append((name,f"{count} "+("моделей" if ru else "models"),"—","Нет подтверждённой квоты" if ru else "No confirmed quota","—"))
+        self.row_counts={state:len(data) for state,data in rows.items()}
+        for index,state in enumerate(("remaining","exhausted","unknown")):
+            table,title,empty=self.tables[state];data=rows[state]
+            table.setVisible(bool(data));empty.setVisible(not data)
+            empty.setText(({"remaining":"Нет подтверждённых остатков. Проверьте вкладку «Неизвестно».","exhausted":"Нет подтверждённых исчерпанных квот.","unknown":"Все отображаемые квоты известны."} if ru else
+                           {"remaining":"No confirmed remaining quota. Check Unknown.","exhausted":"No confirmed exhausted quotas.","unknown":"All displayed quotas are known."})[state])
+            table.setRowCount(len(data))
+            for i,row in enumerate(data):
+                for j,v in enumerate(row):
+                    item=QTableWidgetItem(str(v))
+                    if state=="exhausted" and j in (2,3):
+                        from PySide6.QtGui import QColor
+                        item.setForeground(QColor("#ff414e"))
+                    table.setItem(i,j,item)
+            self.tabs.setTabText(index,f"{title} · {len(data)}")
+        self.fcc_button.setEnabled(bool(c.snapshots.get("fcc")))
+
+
 class ModelDialog(QDialog):
     def __init__(self,parent,snapshot,text,controller=None):
         super().__init__(parent)
@@ -623,6 +734,10 @@ class CompactWidget(QWidget):
         hide=QToolButton();hide.setText("×");hide.setToolTip("Hide / Свернуть")
         hide.clicked.connect(self.hide_widget);head.addWidget(hide)
         layout.addLayout(head)
+        self.availability_button=QPushButton("Что ещё доступно  ↗" if is_ru(controller.text) else "What remains  ↗")
+        self.availability_button.setObjectName("primary")
+        self.availability_button.clicked.connect(controller.show_availability)
+        layout.addWidget(self.availability_button)
         self.quota_hint=muted("")
         layout.addWidget(self.quota_hint)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True)
@@ -715,6 +830,7 @@ class CompactWidget(QWidget):
             item=self.rows.takeAt(0)
             if item.widget():item.widget().deleteLater()
         c=self.controller;text=c.text;ru=is_ru(text)
+        self.availability_button.setText("Что ещё доступно  ↗" if ru else "What remains  ↗")
         for key,enabled in c.settings.enabled.items():
             if not enabled:continue
             snap=c.snapshots.get(key,unavailable(key,"pending",text["wait"]))
@@ -892,6 +1008,7 @@ class Worker(QRunnable):
 
 class Window(QMainWindow):
     fcc_selection_changed=Signal()
+    telemetry_changed=Signal()
     def __init__(self, root=None, auto_refresh=True, demo=False):
         super().__init__()
         self.root = data_dir() if root is None else root
@@ -912,6 +1029,7 @@ class Window(QMainWindow):
         self.setMinimumSize(420, 320)
         self.resize(920, 660)
         self.closing = False
+        self.availability_dialog=None
         self.setWindowFlag(
             Qt.WindowType.WindowStaysOnTopHint, self.settings.always_on_top
         )
@@ -955,6 +1073,10 @@ class Window(QMainWindow):
             self.stat_values.append(value);self.stat_labels.append(caption)
             stats.addWidget(block,1)
         outer.addLayout(stats)
+        self.availability_button=QPushButton()
+        self.availability_button.setObjectName("primary")
+        self.availability_button.clicked.connect(self.show_availability)
+        outer.addWidget(self.availability_button)
         self.quota_hint=muted("")
         outer.addWidget(self.quota_hint)
         self.tabs=QTabWidget()
@@ -1024,6 +1146,7 @@ class Window(QMainWindow):
         self.refresh.setText(self.text["refresh"])
         self.subtitle.setText(self.text["subtitle"])
         ru=self.text is RU
+        self.availability_button.setText("Что ещё доступно  ↗" if ru else "What remains  ↗")
         self.tabs.setTabText(0,"Обзор квот" if ru else "Quota overview")
         self.tabs.setTabText(1,"Все модели" if ru else "All models")
         self.model_search.setPlaceholderText(self.text["search"])
@@ -1075,6 +1198,17 @@ class Window(QMainWindow):
         self.quota_hint.setStyleSheet("color:#ff414e;font-weight:600;" if blocked else "")
         if hasattr(self,"compact"):
             self.compact.redraw()
+        self.telemetry_changed.emit()
+
+    def show_availability(self):
+        if self.availability_dialog is None:
+            self.availability_dialog=AvailabilityDialog(self)
+        self.availability_dialog.refresh()
+        counts=self.availability_dialog.row_counts
+        self.availability_dialog.tabs.setCurrentIndex(0 if counts["remaining"] else 1 if counts["exhausted"] else 2)
+        self.availability_dialog.show()
+        self.availability_dialog.raise_()
+        self.availability_dialog.activateWindow()
 
     def set_fcc_selection(self,provider,model):
         if (provider,model)==(self.settings.fcc_display_provider,self.settings.fcc_display_model):return
@@ -1136,6 +1270,7 @@ class Window(QMainWindow):
         self.timer.stop()
         self.compact.save_layout()
         self.compact.hide()
+        if self.availability_dialog:self.availability_dialog.close()
         if self.tray:self.tray.hide()
         self.close()
         QApplication.instance().quit()
