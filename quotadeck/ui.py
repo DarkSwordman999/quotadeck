@@ -6,7 +6,7 @@ from datetime import datetime
 import logging
 import sys
 
-from PySide6.QtCore import Qt, QObject, Signal, Slot, QRunnable, QThreadPool, QTimer
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QRunnable, QThreadPool, QTimer, QLockFile
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -33,41 +33,56 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSystemTrayIcon,
     QMenu,
+    QTabWidget,
+    QSizeGrip,
 )
 
 from .model import Metric, unavailable
-from .storage import Settings, Cache, Vault, data_dir
+from .storage import Settings, Cache, Vault, data_dir, atomic_json, read_json
 from .service import collect_all
 from .claude_hook import install_hook, uninstall_hook
 
 STYLESHEET = """
-QMainWindow,QDialog,QWidget#base {background:#0d1218;color:#edf2f7;}
-QWidget {font-family:'Segoe UI', sans-serif;font-size:12px;color:#edf2f7;}
-QLabel#brand {font-size:26px;font-weight:700;letter-spacing:1px;color:#edf2f7;}
-QLabel#subtitle,QLabel#muted {color:#97a9ba;font-size:11px;}
-QLabel#cardTitle {font-size:17px;font-weight:600;}
-QLabel#value {font-size:19px;font-weight:700;color:#e8f4f2;}
-QLabel#pill {font-size:10px;font-weight:700;padding:3px 8px;border-radius:8px;}
-QFrame#card {background:#151e28;border:1px solid #293847;border-radius:12px;}
-QFrame#divider {background:#283744;border:0;max-height:1px;}
-QPushButton,QToolButton {background:#223341;border:1px solid #345365;color:#dbe8f0;
-    border-radius:8px;padding:7px 12px;font-weight:600;}
-QPushButton:hover,QToolButton:hover {background:#314b5d;border-color:#65c8cd;}
-QPushButton:pressed {background:#172a38;}
-QPushButton:disabled {background:#1b2630;color:#526373;border-color:#27343e;}
-QPushButton#primary {background:#1b776e;color:#effffc;border-color:#318c81;}
-QProgressBar {background:#273641;border:none;border-radius:4px;max-height:8px;}
-QProgressBar::chunk {background:#40d7b4;border-radius:4px;}
-QScrollArea {border:0;background:#0d1218;}
-QScrollArea>QWidget>QWidget {background:#0d1218;}
-QScrollBar:vertical {background:#192530;width:9px;border-radius:4px;margin:2px;}
-QScrollBar::handle:vertical {background:#3a5366;border-radius:4px;min-height:28px;}
+QMainWindow,QDialog,QWidget#base,QWidget#compact {background:#080809;color:#f1f1f2;}
+QWidget {font-family:'Segoe UI', sans-serif;font-size:12px;color:#ededef;}
+QLabel#brand {font-size:24px;font-weight:700;color:#fafafa;letter-spacing:1px;}
+QLabel#miniBrand {font-size:13px;font-weight:800;color:#ff3b48;}
+QLabel#miniTitle {font-size:13px;font-weight:700;color:#fafafa;}
+QLabel#subtitle,QLabel#muted {color:#a7a7ad;font-size:11px;}
+QLabel#cardTitle {font-size:16px;font-weight:600;color:#f5f5f6;}
+QLabel#value {font-size:20px;font-weight:700;color:#ff414e;}
+QLabel#miniValue {font-size:15px;font-weight:700;color:#ff414e;}
+QLabel#summaryValue {font-size:25px;font-weight:700;color:#ffffff;}
+QLabel#pill {font-size:10px;font-weight:700;padding:3px 8px;border-radius:4px;}
+QFrame#card,QFrame#summaryBox {background:#101012;border:1px solid #252529;border-radius:6px;}
+QFrame#miniGroup {background:transparent;border:0;border-bottom:1px solid #28282c;}
+QFrame#compactShell {background:#0d0d0f;border:1px solid #37373c;border-top:2px solid #ff303d;border-radius:8px;}
+QFrame#divider {background:#262629;border:0;max-height:1px;}
+QPushButton,QToolButton {background:#19191c;border:1px solid #303036;color:#f0f0f1;
+    border-radius:5px;padding:6px 10px;font-weight:600;}
+QPushButton:hover,QToolButton:hover {background:#252528;border-color:#ff3441;}
+QPushButton:pressed {background:#101011;}
+QPushButton:disabled {background:#121214;color:#626267;border-color:#242426;}
+QPushButton#primary {background:#bf1727;color:white;border-color:#ec2a38;}
+QPushButton#primary:hover {background:#e32938;}
+QProgressBar {background:#2b292d;border:none;border-radius:3px;height:7px;max-height:7px;}
+QProgressBar::chunk {background:#ff303f;border-radius:3px;}
+QScrollArea {border:0;background:#080809;}
+QScrollArea>QWidget>QWidget {background:#080809;}
+QWidget#compactBody {background:#0d0d0f;}
+QScrollBar:vertical {background:#141416;width:7px;border-radius:3px;margin:2px;}
+QScrollBar::handle:vertical {background:#45454c;border-radius:3px;min-height:24px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
-QLineEdit,QSpinBox,QComboBox {background:#101a23;border:1px solid #354b5c;border-radius:7px;padding:7px;color:#e1e9ee;}
-QTableWidget {background:#151e28;alternate-background-color:#1b2935;gridline-color:#283744;border:none;}
-QHeaderView::section {background:#243441;color:#dce7ef;padding:8px;border:0;}
+QLineEdit,QSpinBox,QComboBox {background:#101012;border:1px solid #36363b;border-radius:5px;padding:7px;color:#efeff0;}
+QTableWidget {background:#101012;alternate-background-color:#171719;gridline-color:#27272c;border:1px solid #252529;}
+QHeaderView::section {background:#1b1b1e;color:#e5e5e7;padding:8px;border:0;}
+QTabWidget::pane {border:0;}
+QTabBar::tab {background:#111113;color:#a6a6ad;padding:9px 16px;border-bottom:2px solid #222225;}
+QTabBar::tab:selected {color:#ffffff;border-bottom:2px solid #ff303f;}
 QCheckBox {spacing:7px;}
-QMenu {background:#151e28;color:#edf2f7;}
+QMenu {background:#171719;color:#ededee;}
+QMenu::item:selected {background:#b91d2b;}
+QSizeGrip {width:13px;height:13px;}
 """
 
 RU = {
@@ -152,6 +167,7 @@ def clock_text(value):
 
 def muted(text):
     item = QLabel(text)
+    item.setTextFormat(Qt.TextFormat.PlainText)
     item.setObjectName("muted")
     item.setWordWrap(True)
     return item
@@ -201,139 +217,329 @@ class ModelDialog(QDialog):
         layout.addWidget(close)
 
 
-def metric_widget(metric: Metric, text, stale=False):
-    box = QWidget()
-    layout = QVBoxLayout(box)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(3)
-    top = QHBoxLayout()
-    translated = {
-        "5h window": "5 ч · остаток",
-        "7d window": "7 д · остаток",
-        "Context window": "Контекст сессии",
-        "Gateway spend": "Лимит расходов",
-    }
-    ru = text is RU
-    title = QLabel(translated.get(metric.title, metric.title) if ru else metric.title)
-    title.setWordWrap(True)
-    top.addWidget(title, 1)
-    expired = metric.expired()
-    if expired:
-        display = text["unknown"]
-    elif metric.kind in ("quota", "context") and metric.remaining is not None:
-        display = human(metric.remaining, metric.unit)
-        if metric.unit != "%":
-            display += " left"
-    elif metric.kind == "usage":
-        display = human(metric.used, metric.unit) + " " + metric.unit
-    elif metric.kind == "unlimited":
-        display = text["unlimited"]
-    elif metric.kind == "catalog":
-        display = (
-            f"Моделей: {int(metric.used or 0)}"
-            if text is RU
-            else f"{int(metric.used or 0)} models"
-        )
-    else:
-        display = text["unknown"]
-    val = QLabel(display)
-    val.setObjectName("value")
-    val.setWordWrap(True)
-    val.setAlignment(Qt.AlignmentFlag.AlignRight)
-    top.addWidget(val, 1)
-    layout.addLayout(top)
-    percent = metric.remaining_percent
-    if percent is not None and not expired:
-        bar = QProgressBar()
-        bar.setRange(0, 1000)
-        bar.setValue(round(percent * 10))
-        bar.setTextVisible(False)
-        color = (
-            "#f65a66" if percent <= 10 else "#f2b660" if percent <= 30 else "#40d7b4"
-        )
-        if stale:
-            color = "#74899a"
-        bar.setStyleSheet(
-            "QProgressBar::chunk {background:" + color + ";border-radius:4px;}"
-        )
-        layout.addWidget(bar)
-    bits = [metric.scope]
-    if metric.kind == "catalog":
-        bits.append(text["unknown_limit"])
-    elif metric.kind == "usage":
-        bits.append("Потреблено" if ru else "Observed usage")
-    elif metric.kind == "context":
-        bits.append("Не лимит подписки" if ru else "Not subscription quota")
-    elif metric.reset_at:
-        bits.append(("Сброс " if ru else "Reset ") + clock_text(metric.reset_at))
-    if expired:
-        bits.append(text["expired"])
-    if (
-        metric.note
-        and metric.kind not in ("catalog", "context")
-        and not (ru and metric.unit == "%")
-    ):
-        bits.append(metric.note)
-    layout.addWidget(muted(" · ".join(bits)))
+def label_text(value, name=None):
+    item = QLabel(str(value))
+    item.setTextFormat(Qt.TextFormat.PlainText)
+    if name:
+        item.setObjectName(name)
+    item.setWordWrap(True)
+    return item
+
+
+def is_ru(text):
+    return text is RU
+
+
+def title_for(metric, text):
+    if not is_ru(text):
+        return metric.title
+    return {
+        "5h window":"5 часов", "7d window":"7 дней",
+        "Context window":"Контекст модели",
+        "Gateway spend":"Расходы шлюза",
+        "Current input tokens":"Входные токены",
+        "Cache creation tokens":"Запись кеша",
+        "Cache read tokens":"Чтение кеша",
+        "Last response output tokens":"Выход последнего ответа",
+    }.get(metric.title,metric.title)
+
+
+def source_model(snapshot, text):
+    if snapshot.active_model and snapshot.active_model not in {"unknown","current model"}:
+        prefix=("Маршрут: " if is_ru(text) else "Route: ") if snapshot.provider=="fcc" else ("Модель: " if is_ru(text) else "Model: ")
+        return prefix+snapshot.active_model
+    active = [r for r in snapshot.models if r.status == "active"]
+    if active:
+        return " · ".join(f"{r.provider} / {r.model}" for r in active[:2])
+    if snapshot.provider == "codex":
+        return "Общий лимит аккаунта" if is_ru(text) else "Shared account quota"
+    return "Модель не сообщена" if is_ru(text) else "Model not reported"
+
+
+def token_amount(metric, text):
+    """Only show a denominator when the provider supplies an actual token count."""
+    if metric.expired():
+        return "— / —"
+    if metric.unit.lower() != "tokens":
+        return "— / —"
+    if metric.kind in ("quota","context"):
+        return f"{human(metric.remaining,'tokens')} / {human(metric.limit,'tokens')}"
+    if metric.kind == "usage":
+        return f"{human(metric.used,'tokens')} / —"
+    return "— / —"
+
+
+def metric_value(metric, text):
+    ru=is_ru(text)
+    if metric.expired():
+        return "—"
+    if metric.kind in ("quota","context"):
+        return human(metric.remaining_percent,"%")
+    if metric.kind=="usage":
+        return human(metric.used,metric.unit)
+    if metric.kind=="catalog":
+        return str(int(metric.used or 0))
+    if metric.kind=="unlimited":
+        return "∞"
+    return "—"
+
+
+def progress(metric, stale=False):
+    """An empty neutral track is unknown, never 0% or an indeterminate animation."""
+    bar=QProgressBar()
+    bar.setRange(0,1000)
+    percent=metric.remaining_percent if not metric.expired() else None
+    bar.setValue(round(percent*10) if percent is not None else 0)
+    bar.setTextVisible(False)
+    bar.setProperty("quotaKnown",percent is not None)
+    if stale:
+        bar.setStyleSheet("QProgressBar::chunk{background:#77777f;border-radius:3px;}")
+    if percent is None:
+        bar.setToolTip("Unknown / Нет данных")
+    return bar
+
+
+def metric_widget(metric: Metric,text,stale=False,compact=False):
+    box=QWidget()
+    layout=QVBoxLayout(box)
+    layout.setContentsMargins(0,0,0,0)
+    layout.setSpacing(3 if compact else 5)
+    ru=is_ru(text)
+    line=QHBoxLayout()
+    name=title_for(metric,text)
+    if metric.scope not in ("account","current session","codex") and metric.kind != "catalog":
+        name += " · " + metric.scope
+    if metric.kind=="context":
+        name += " · " + ("не квота" if ru else "not quota")
+    line.addWidget(label_text(name),1)
+    number=label_text(metric_value(metric,text),"miniValue" if compact else "value")
+    number.setAlignment(Qt.AlignRight)
+    line.addWidget(number)
+    layout.addLayout(line)
+    if metric.kind in ("quota","context","unknown") or compact:
+        layout.addWidget(progress(metric,stale))
+    if metric.unit.lower()=="tokens" or (not compact and metric.kind in ("quota","context","unknown")):
+        count=token_amount(metric,text)
+        if metric.unit.lower()=="tokens":
+            desc=("Токены: " if ru else "Tokens: ")+count
+            if metric.kind == "usage":
+                desc += " · " + ("использовано" if ru else "used")
+            else:
+                desc += " · " + ("остаток / всего" if ru else "remaining / total")
+        else:
+            desc=("Токены: — / —" if ru else "Tokens: — / —")
+        layout.addWidget(muted(desc))
+    if not compact:
+        if metric.expired():
+            layout.addWidget(muted(text["expired"]))
+        else:
+            bits=[]
+            if metric.kind in ("quota","context") and metric.unit not in ("%","tokens"):
+                bits.append(("Остаток " if ru else "Remaining ")+human(metric.remaining,metric.unit)+
+                            " / "+human(metric.limit,metric.unit)+" "+metric.unit)
+            if metric.kind in ("quota","context") and metric.used is not None:
+                bits.append(("Использовано " if ru else "Used ")+human(metric.used,metric.unit)+
+                            ("" if metric.unit=="%" else " "+metric.unit))
+            if metric.kind=="usage":
+                bits.append(("Измеренное потребление" if ru else "Measured usage")+" · "+metric.unit)
+            if metric.kind=="catalog":
+                bits.append(text["unknown_limit"])
+            if metric.reset_at:
+                bits.append(("Сброс " if ru else "Reset ")+clock_text(metric.reset_at))
+            if metric.scope:
+                bits.append((text["scope"]+": ")+metric.scope)
+            if metric.note:
+                bits.append(metric.note)
+            if bits:
+                layout.addWidget(muted(" · ".join(bits)))
     return box
 
 
+def status_label(snapshot,text):
+    if snapshot.stale:
+        return text["stale"]
+    return text["online"] if snapshot.status=="ok" else text["offline"]
+
+
 class Card(QFrame):
-    def __init__(self, parent, key, snapshot, name, text):
+    def __init__(self,parent,key,snapshot,name,text):
         super().__init__(parent)
         self.setObjectName("card")
-        self.setMinimumWidth(230)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(9)
-        head = QHBoxLayout()
-        title = QLabel(name)
-        title.setObjectName("cardTitle")
-        title.setWordWrap(True)
-        head.addWidget(title, 1)
-        status = QLabel(
-            text["stale"]
-            if snapshot.stale
-            else text["online"]
-            if snapshot.status == "ok"
-            else text["offline"]
-        )
-        status.setObjectName("pill")
-        colors = (
-            ("#354653", "#b3c4d2")
-            if snapshot.stale
-            else ("#173a36", "#60e7c3")
-            if snapshot.status == "ok"
-            else ("#462b31", "#ff9c9e")
-        )
-        status.setStyleSheet(
-            f"QLabel#pill{{background:{colors[0]};color:{colors[1]};}}"
-        )
+        self.setMinimumWidth(225)
+        self.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Preferred)
+        layout=QVBoxLayout(self)
+        layout.setContentsMargins(15,13,15,13)
+        layout.setSpacing(10)
+        head=QHBoxLayout()
+        head.addWidget(label_text(name,"cardTitle"),1)
+        status=label_text(status_label(snapshot,text),"pill")
+        status.setStyleSheet("QLabel#pill{background:#25171b;color:#ff8790;}" if snapshot.status!="ok" or snapshot.stale else
+                             "QLabel#pill{background:#27272b;color:#eeeeef;}")
         head.addWidget(status)
         layout.addLayout(head)
+        layout.addWidget(muted(source_model(snapshot,text)+(f" · {snapshot.plan}" if snapshot.plan else "")))
         layout.addWidget(muted(snapshot.note))
-        for metric in snapshot.metrics[:8]:
-            divider = QFrame()
-            divider.setObjectName("divider")
-            divider.setFrameShape(QFrame.Shape.NoFrame)
-            divider.setFixedHeight(1)
+        for metric in snapshot.metrics:
+            divider=QFrame();divider.setObjectName("divider");divider.setFixedHeight(1)
             layout.addWidget(divider)
-            layout.addWidget(metric_widget(metric, text, snapshot.stale))
-        if len(snapshot.metrics) > 8:
-            layout.addWidget(muted(f"+ {len(snapshot.metrics) - 8} more"))
+            layout.addWidget(metric_widget(metric,text,snapshot.stale))
         if not snapshot.metrics:
-            layout.addWidget(muted(text["unknown_limit"]))
-        footer = QHBoxLayout()
-        footer.addWidget(
-            muted(f"{text['live_note']}: {clock_text(snapshot.observed_at)}"), 1
-        )
+            layout.addWidget(metric_widget(Metric(text["unknown_limit"]),text,snapshot.stale))
+        footer=QHBoxLayout()
+        footer.addWidget(muted(f"{text['live_note']}: {clock_text(snapshot.observed_at)} · {snapshot.source}"),1)
         if snapshot.models:
-            button = QPushButton(f"{text['models']} · {len(snapshot.models)}")
-            button.clicked.connect(lambda: ModelDialog(self, snapshot, text).exec())
+            button=QPushButton(f"{text['models']} · {len(snapshot.models)}")
+            button.clicked.connect(lambda:ModelDialog(self,snapshot,text).exec())
             footer.addWidget(button)
         layout.addLayout(footer)
 
+
+class CompactWidget(QWidget):
+    """Actual independent frameless desktop widget, no taskbar entry, shared data."""
+    def __init__(self, controller):
+        flags=Qt.Tool|Qt.FramelessWindowHint
+        if controller.settings.always_on_top:
+            flags|=Qt.WindowStaysOnTopHint
+        super().__init__(None,flags)
+        self.controller=controller
+        self.setObjectName("compact")
+        self.setWindowTitle("QuotaDeck · Widget")
+        self.setMinimumSize(250,160)
+        self.resize(320,475)
+        outer=QVBoxLayout(self);outer.setContentsMargins(0,0,0,0)
+        shell=QFrame();shell.setObjectName("compactShell")
+        outer.addWidget(shell)
+        layout=QVBoxLayout(shell);layout.setContentsMargins(10,8,10,5);layout.setSpacing(7)
+        head=QHBoxLayout()
+        self.title=label_text("QUOTADECK","miniBrand")
+        self.title.setCursor(Qt.SizeAllCursor)
+        self.title.installEventFilter(self)
+        head.addWidget(self.title,1)
+        self.open_button=QToolButton();self.open_button.setText("↗")
+        self.open_button.setToolTip("Dashboard / Подробное окно")
+        self.open_button.clicked.connect(controller.show_dashboard)
+        head.addWidget(self.open_button)
+        refresh=QToolButton();refresh.setText("↻");refresh.setToolTip("Refresh / Обновить")
+        refresh.clicked.connect(controller.refresh_now);head.addWidget(refresh)
+        hide=QToolButton();hide.setText("×");hide.setToolTip("Hide / Свернуть")
+        hide.clicked.connect(self.hide_widget);head.addWidget(hide)
+        layout.addLayout(head)
+        self.scroll=QScrollArea();self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.body=QWidget();self.body.setObjectName("compactBody")
+        self.rows=QVBoxLayout(self.body);self.rows.setContentsMargins(0,0,2,0);self.rows.setSpacing(4)
+        self.scroll.setWidget(self.body);layout.addWidget(self.scroll,1)
+        footer=QHBoxLayout();self.state=muted("");footer.addWidget(self.state,1)
+        footer.addWidget(QSizeGrip(self));layout.addLayout(footer)
+        self.drag=None
+        self.positioned=False
+        self.geometry_timer=QTimer(self)
+        self.geometry_timer.setSingleShot(True)
+        self.geometry_timer.timeout.connect(self.save_layout)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self.menu)
+        self.redraw()
+
+    def eventFilter(self,obj,event):
+        from PySide6.QtCore import QEvent
+        if obj is self.title:
+            if event.type()==QEvent.MouseButtonDblClick:
+                self.controller.show_dashboard();return True
+            if event.type()==QEvent.MouseButtonPress and event.button()==Qt.LeftButton:
+                self.drag=event.globalPosition().toPoint()-self.frameGeometry().topLeft();return True
+            if event.type()==QEvent.MouseMove and self.drag is not None:
+                self.move(event.globalPosition().toPoint()-self.drag);return True
+            if event.type()==QEvent.MouseButtonRelease:
+                self.drag=None;return True
+        return super().eventFilter(obj,event)
+
+    def start_position(self):
+        if self.positioned:return
+        screen=QApplication.primaryScreen()
+        if screen:
+            area=screen.availableGeometry()
+            saved=None
+            if not self.controller.demo:
+                try:
+                    d=read_json(self.controller.root/"widget-layout.json",1000)
+                    if isinstance(d,dict) and all(type(d.get(k)) is int for k in ("x","y","width","height")):
+                        saved=d
+                except (OSError,ValueError,TypeError):
+                    pass
+            if saved:
+                # Restore on a currently connected screen; never strand the panel off-screen.
+                from PySide6.QtCore import QPoint
+                target=QApplication.screenAt(QPoint(saved["x"]+10,saved["y"]+10))
+                if target:area=target.availableGeometry()
+                self.resize(max(250,min(saved["width"],area.width()-16)),
+                            max(160,min(saved["height"],area.height()-16)))
+                self.move(max(area.left(),min(saved["x"],area.right()-self.width()+1)),
+                          max(area.top(),min(saved["y"],area.bottom()-self.height()+1)))
+            else:
+                self.resize(min(self.width(),max(250,area.width()-36)), min(self.height(),max(160,area.height()-36)))
+                self.move(area.right()-self.width()-18,area.top()+18)
+        self.positioned=True
+
+    def moveEvent(self,event):
+        super().moveEvent(event)
+        if getattr(self,"positioned",False):self.geometry_timer.start(250)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if getattr(self,"positioned",False):self.geometry_timer.start(250)
+
+    def save_layout(self):
+        if self.controller.demo or not self.positioned:return
+        try:
+            atomic_json(self.controller.root/"widget-layout.json",{
+                "x":self.x(),"y":self.y(),"width":self.width(),"height":self.height()})
+        except (OSError,ValueError):
+            logging.warning("widget_layout_write_failed")
+
+    def hide_widget(self):
+        self.save_layout()
+        self.hide()
+        if not self.controller.tray and not self.controller.isVisible():
+            self.controller.show_dashboard()
+
+    def menu(self,point):
+        m=QMenu(self)
+        m.addAction("Dashboard / Подробно",self.controller.show_dashboard)
+        m.addAction("Refresh / Обновить",self.controller.refresh_now)
+        m.addAction("Exit / Выход",self.controller.quit_app)
+        m.exec(self.mapToGlobal(point))
+
+    def redraw(self):
+        while self.rows.count():
+            item=self.rows.takeAt(0)
+            if item.widget():item.widget().deleteLater()
+        c=self.controller;text=c.text;ru=is_ru(text)
+        for key,enabled in c.settings.enabled.items():
+            if not enabled:continue
+            snap=c.snapshots.get(key,unavailable(key,"pending",text["wait"]))
+            group=QFrame();group.setObjectName("miniGroup")
+            gl=QVBoxLayout(group);gl.setContentsMargins(4,4,4,7);gl.setSpacing(3)
+            title=QHBoxLayout()
+            title.addWidget(label_text(c.settings.names[key],"miniTitle"),1)
+            if snap.stale or snap.status!="ok":
+                title.addWidget(label_text(status_label(snap,text),"pill"))
+            gl.addLayout(title)
+            gl.addWidget(muted(source_model(snap,text)))
+            candidates=[m for m in snap.metrics if m.kind in ("quota","context")]
+            if not candidates:
+                candidates=[m for m in snap.metrics if m.kind=="usage" and m.unit.lower()=="tokens"]
+            if not candidates:
+                candidates=[Metric("Остаток квоты" if ru else "Remaining quota")]
+            for m in candidates[:6]:
+                gl.addWidget(metric_widget(m,text,snap.stale,compact=True))
+            if any(m.unit.lower()!="tokens" for m in candidates):
+                gl.addWidget(muted("Квота в токенах: — / —" if ru else "Token quota: — / —"))
+            if len(candidates)>6:gl.addWidget(muted(f"+{len(candidates)-6} · "+("в окне" if ru else "in dashboard")))
+            self.rows.addWidget(group)
+        self.rows.addStretch()
+        self.title.setText("QUOTADECK · DEMO" if c.demo else "QUOTADECK")
+        self.state.setText("DEMO" if c.demo else ("Обновление…" if c.busy and ru else "Refreshing…" if c.busy else
+                           "Локально · остаток" if ru else "Local · remaining"))
 
 class SettingsDialog(QDialog):
     def __init__(self, parent, settings, root, text):
@@ -494,8 +700,9 @@ class Window(QMainWindow):
         self.worker = None
         self.cards = []
         self.setWindowTitle("QuotaDeck • AI Usage")
-        self.setMinimumSize(320, 270)
-        self.resize(650, 690)
+        self.setMinimumSize(420, 320)
+        self.resize(920, 660)
+        self.closing = False
         self.setWindowFlag(
             Qt.WindowType.WindowStaysOnTopHint, self.settings.always_on_top
         )
@@ -507,7 +714,7 @@ class Window(QMainWindow):
         outer.setSpacing(10)
         head = QHBoxLayout()
         branding = QVBoxLayout()
-        self.brand = QLabel("QUOTA / DECK")
+        self.brand = QLabel("QUOTADECK")
         self.brand.setObjectName("brand")
         self.subtitle = muted("")
         branding.addWidget(self.brand)
@@ -517,12 +724,29 @@ class Window(QMainWindow):
         self.refresh.setObjectName("primary")
         self.refresh.clicked.connect(self.refresh_now)
         head.addWidget(self.refresh)
+        self.widget_button=QToolButton()
+        self.widget_button.setText("▤")
+        self.widget_button.setToolTip("Show / hide widget · Показать / скрыть виджет")
+        self.widget_button.clicked.connect(self.toggle_widget)
+        head.addWidget(self.widget_button)
         self.config = QToolButton()
         self.config.setText("⚙")
         self.config.setToolTip("Settings")
         self.config.clicked.connect(self.show_settings)
         head.addWidget(self.config)
         outer.addLayout(head)
+        stats=QHBoxLayout()
+        self.stat_values=[]
+        self.stat_labels=[]
+        for _ in range(3):
+            block=QFrame();block.setObjectName("summaryBox")
+            box=QVBoxLayout(block);box.setContentsMargins(10,8,10,8)
+            caption=muted("");value=label_text("—","summaryValue")
+            box.addWidget(caption);box.addWidget(value)
+            self.stat_values.append(value);self.stat_labels.append(caption)
+            stats.addWidget(block,1)
+        outer.addLayout(stats)
+        self.tabs=QTabWidget()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -532,7 +756,20 @@ class Window(QMainWindow):
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(10)
         self.scroll.setWidget(self.gridroot)
-        outer.addWidget(self.scroll, 1)
+        self.tabs.addTab(self.scroll,"")
+        models_page=QWidget();ml=QVBoxLayout(models_page);ml.setContentsMargins(0,8,0,0)
+        self.model_search=QLineEdit();ml.addWidget(self.model_search)
+        self.models_table=QTableWidget(0,4)
+        self.models_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.models_table.setAlternatingRowColors(True)
+        self.models_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeToContents)
+        self.models_table.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)
+        self.models_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeToContents)
+        self.models_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.Stretch)
+        self.model_search.textChanged.connect(self.filter_models)
+        ml.addWidget(self.models_table,1)
+        self.tabs.addTab(models_page,"")
+        outer.addWidget(self.tabs,1)
         self.footer = muted("")
         outer.addWidget(self.footer)
         self.timer = QTimer(self)
@@ -548,17 +785,19 @@ class Window(QMainWindow):
                 self,
             )
             menu = QMenu(self)
-            menu.addAction(
-                "Show / Hide", lambda: self.hide() if self.isVisible() else self.show()
-            )
-            menu.addAction("Refresh", self.refresh_now)
-            menu.addAction("Exit", self.close)
+            menu.addAction("Dashboard / Подробно", self.show_dashboard)
+            menu.addAction("Widget / Виджет", self.toggle_widget)
+            menu.addAction("Refresh / Обновить", self.refresh_now)
+            menu.addAction("Exit / Выход", self.quit_app)
+            self.tray.activated.connect(lambda reason:self.show_dashboard() if reason==QSystemTrayIcon.ActivationReason.DoubleClick else None)
             self.tray.setContextMenu(menu)
             self.tray.show()
         self.update_text()
         self.redraw()
+        self.compact=CompactWidget(self)
+        self.compact.hide()
         if self.demo:
-            self.brand.setText("QUOTA / DECK · DEMO")
+            self.brand.setText("QUOTADECK · DEMO")
             self.refresh.setEnabled(False)
             self.config.setEnabled(False)
             self.footer.setText("DEMO · sample telemetry · not live account data")
@@ -573,6 +812,13 @@ class Window(QMainWindow):
     def update_text(self):
         self.refresh.setText(self.text["refresh"])
         self.subtitle.setText(self.text["subtitle"])
+        ru=self.text is RU
+        self.tabs.setTabText(0,"Обзор квот" if ru else "Quota overview")
+        self.tabs.setTabText(1,"Все модели" if ru else "All models")
+        self.model_search.setPlaceholderText(self.text["search"])
+        self.models_table.setHorizontalHeaderLabels(["Источник","Модель","Статус","Квота"] if ru else ["Source","Model","Status","Quota"])
+        for item, caption in zip(self.stat_labels,["ИСТОЧНИКИ","МОДЕЛИ","КВОТЫ С %"] if ru else ["SOURCES","MODELS","KNOWN QUOTAS"]):
+            item.setText(caption)
         self.footer.setText(
             f"LOCAL ONLY · {self.settings.refresh_seconds}s · read-only"
         )
@@ -583,7 +829,7 @@ class Window(QMainWindow):
             self.resized.start(80)
 
     def reflow(self):
-        columns = 2 if self.scroll.viewport().width() >= 650 else 1
+        columns = 2 if self.scroll.viewport().width() >= 760 else 1
         for row in range(self.grid.rowCount()):
             self.grid.setRowStretch(row, 0)
         for index, card in enumerate(self.cards):
@@ -611,6 +857,65 @@ class Window(QMainWindow):
         if not self.cards:
             self.cards.append(muted(self.text["empty"]))
         self.reflow()
+        self.update_summary()
+        self.update_models()
+        if hasattr(self,"compact"):
+            self.compact.redraw()
+
+    def update_summary(self):
+        enabled=[s for k,s in self.snapshots.items() if self.settings.enabled.get(k)]
+        live=sum(s.status=="ok" and not s.stale for s in enabled)
+        total=sum(self.settings.enabled.values())
+        models=sum(len(s.models) for s in enabled)
+        known=sum(m.remaining_percent is not None and not m.expired() and m.kind=="quota"
+                  for s in enabled if not s.stale and s.status=="ok" for m in s.metrics)
+        for label,value in zip(self.stat_values,(f"{live} / {total}",str(models),str(known))):
+            label.setText(value)
+
+    def update_models(self):
+        data=[]
+        for key,snap in self.snapshots.items():
+            if not self.settings.enabled.get(key):continue
+            for row in snap.models:
+                data.append((row.provider,row.model,row.status,row.note))
+            if snap.active_model and not any(r.status=="active" and r.model in snap.active_model for r in snap.models):
+                data.append((self.settings.names[key],snap.active_model,"selected","Quota not reported per model"))
+        self.models_table.setRowCount(len(data))
+        for i,row in enumerate(data):
+            for j,value in enumerate(row):
+                self.models_table.setItem(i,j,QTableWidgetItem(str(value)))
+        self.filter_models(self.model_search.text())
+
+    def filter_models(self,query):
+        q=query.casefold()
+        for i in range(self.models_table.rowCount()):
+            text=" ".join(self.models_table.item(i,j).text() for j in range(4) if self.models_table.item(i,j))
+            self.models_table.setRowHidden(i,q not in text.casefold())
+
+    def show_dashboard(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def show_widget(self):
+        self.compact.start_position()
+        self.compact.show()
+        self.compact.raise_()
+
+    def toggle_widget(self):
+        if self.compact.isVisible():
+            self.compact.hide_widget()
+        else:
+            self.show_widget()
+
+    def quit_app(self):
+        self.closing=True
+        self.timer.stop()
+        self.compact.save_layout()
+        self.compact.hide()
+        if self.tray:self.tray.hide()
+        self.close()
+        QApplication.instance().quit()
 
     @Slot(str, object)
     def _observed(self, key, snapshot):
@@ -640,6 +945,7 @@ class Window(QMainWindow):
         self.refresh.setEnabled(False)
         self.config.setEnabled(False)
         self.footer.setText(self.text["wait"])
+        if hasattr(self,"compact"):self.compact.state.setText(self.text["wait"])
         self.worker = Worker(self.settings, self.root)
         self.worker.signals.observed.connect(self._observed)
         self.worker.signals.finished.connect(self._finished)
@@ -652,19 +958,24 @@ class Window(QMainWindow):
                 Qt.WindowType.WindowStaysOnTopHint, self.settings.always_on_top
             )
             self.show()
+            visible=self.compact.isVisible()
+            self.compact.setWindowFlag(Qt.WindowStaysOnTopHint,self.settings.always_on_top)
+            if visible:self.compact.show()
             self.timer.setInterval(self.settings.refresh_seconds * 1000)
             self.update_text()
             self.redraw()
             self.refresh_now()
 
-    def closeEvent(self, event):
+    def closeEvent(self,event):
+        if not self.closing and hasattr(self,"compact") and self.compact.isVisible():
+            self.hide();event.ignore();return
         self.timer.stop()
-        if self.tray:
-            self.tray.hide()
+        if self.tray:self.tray.hide()
+        if hasattr(self,"compact"):self.compact.hide()
         super().closeEvent(event)
 
 
-def run(demo=False):
+def run(demo=False, mode="widget"):
     root = data_dir()
     root.mkdir(parents=True, exist_ok=True)
     from logging.handlers import RotatingFileHandler
@@ -681,6 +992,50 @@ def run(demo=False):
     app = QApplication(sys.argv[:1])
     app.setApplicationName("QuotaDeck")
     app.setStyleSheet(STYLESHEET)
+    # A user-only local socket lets the other launcher open the second mode
+    # without duplicating refresh workers or competing for the cache.
+    server=None
+    lock=None
+    if not demo:
+        import hashlib
+        from PySide6.QtNetwork import QLocalServer,QLocalSocket
+        name="QuotaDeck-"+hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:20]
+        lock=QLockFile(str(root/"instance.lock"))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            client=QLocalSocket()
+            client.connectToServer(name)
+            if client.waitForConnected(1500):
+                client.write(mode.encode("ascii"))
+                client.flush()
+                client.waitForBytesWritten(1000)
+                client.disconnectFromServer()
+            return 0
+        QLocalServer.removeServer(name)
+        server=QLocalServer(app)
+        server.setSocketOptions(QLocalServer.UserAccessOption)
+        if not server.listen(name):
+            lock.unlock()
+            return 1
     window = Window(root, auto_refresh=not demo, demo=demo)
-    window.show()
-    return app.exec()
+    if server:
+        def accept():
+            while server.hasPendingConnections():
+                sock=server.nextPendingConnection()
+                def receive(s=sock):
+                    command=bytes(s.readAll()).decode("ascii",errors="ignore")
+                    if command=="window":window.show_dashboard()
+                    elif command=="widget":window.show_widget()
+                    s.disconnectFromServer()
+                sock.readyRead.connect(receive)
+                sock.disconnected.connect(sock.deleteLater)
+                if sock.bytesAvailable():receive()
+        server.newConnection.connect(accept)
+    if mode=="widget":
+        window.show_widget()
+    else:
+        window.show_dashboard()
+    result=app.exec()
+    if server:server.close()
+    if lock:lock.unlock()
+    return result

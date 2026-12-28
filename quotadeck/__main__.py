@@ -13,7 +13,9 @@ def main():
         "command",
         choices=[
             "widget",
+            "window",
             "demo",
+            "demo-widget",
             "snapshot",
             "claude-hook",
             "install-claude-hook",
@@ -42,7 +44,7 @@ def main():
     else:
         from .ui import run
 
-        raise SystemExit(run(demo=args.command == "demo"))
+        raise SystemExit(run(demo=args.command in ("demo","demo-widget"),mode="widget" if args.command in ("widget","demo-widget") else "window"))
 
 
 if __name__ == "__main__":

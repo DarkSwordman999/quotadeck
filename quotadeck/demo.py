@@ -22,9 +22,11 @@ def snapshots():
             "DEMO SAMPLE",
             metrics=(
                 Metric.percent("5h window", "account", 22, time.time() + 4200),
-                Metric.percent("Context window", "current session", 46, kind="context"),
+                Metric("Context window", "current session", "tokens", used=92000, limit=200000, remaining=108000, kind="context"),
+                Metric("Current input tokens", "current session", "tokens", used=82000, kind="usage"),
             ),
             note="ДЕМО · не данные подписки / not real subscription data",
+            active_model="example-claude-model",
         ),
         "fcc": Snapshot(
             "fcc",
@@ -38,5 +40,6 @@ def snapshots():
                 ModelRow("Provider A", f"example-model-{i}") for i in range(5)
             ),
             note="ДЕМО · каталог, остаток квоты неизвестен",
+            active_model="provider-a/example-model-0",
         ),
     }
