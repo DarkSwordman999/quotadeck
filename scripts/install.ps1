@@ -10,7 +10,7 @@ if(!(Test-Path -LiteralPath $python)){
     python -m venv $venv
     if($LASTEXITCODE -ne 0){throw 'Virtual environment creation failed'}
 }
-& $python -m pip install $root
+& $python -m pip install --upgrade $root
 if($LASTEXITCODE -ne 0){throw 'QuotaDeck installation failed'}
 $pythonw=Join-Path $venv 'Scripts\pythonw.exe'
 $desktop=[Environment]::GetFolderPath('Desktop')

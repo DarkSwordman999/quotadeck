@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quotadeck"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local, truthful AI quota and provider status desktop widget"
 requires-python = ">=3.11,<3.14"
 dependencies = ["PySide6-Essentials==6.8.3", "keyring==25.6.0; platform_system == 'Windows'"]

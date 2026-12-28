@@ -11,7 +11,9 @@ try {
     if($LASTEXITCODE -ne 0){throw 'Hook build failed'}
     Copy-Item -LiteralPath (Join-Path $root 'dist\QuotaDeckHook.exe') -Destination (Join-Path $root 'dist\QuotaDeck\QuotaDeckHook.exe')
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $root 'dist\QuotaDeck\README.md')
-    $archive=Join-Path $root 'dist\QuotaDeck-v0.1.0-windows-x64.zip'
+    $version=(& $Python -c 'from quotadeck import __version__;print(__version__)').Trim()
+    if($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid package version'}
+    $archive=Join-Path $root ('dist\QuotaDeck-v'+$version+'-windows-x64.zip')
     Compress-Archive -Path (Join-Path $root 'dist\QuotaDeck\*') -DestinationPath $archive -Force
     Get-FileHash $archive -Algorithm SHA256
 } finally {Pop-Location}

@@ -4,15 +4,19 @@
 
 **A local Windows desktop monitor for AI usage and quota information.**
 
-![QuotaDeck interface in explicitly labelled demo mode](docs/assets/preview-demo.png)
+![QuotaDeck dashboard in labelled demo mode](docs/assets/preview-demo.png)
 
-QuotaDeck collects available telemetry into a responsive resizable widget: Codex account windows via the documented local app-server, Claude Code subscription windows through its official statusline, Free Claude Code's configured providers and model catalog, optional OpenRouter key-spend information and Claude Console organization token consumption.
+<img src="docs/assets/preview-widget-demo.png" width="320" alt="Compact desktop overlay, demo data" />
 
-**Unknown is not zero or unlimited.** Raw remaining tokens are not inferred from a quota percentage or a plan name. Context window, requests, spend and account rate-limit windows have distinct units and provenance. FCC does not expose a universal token balance, so those rows explicitly say that the quota is unavailable. No generation request is sent for monitoring.
+[All-models dashboard](docs/assets/preview-models-demo.png)
+
+QuotaDeck collects available telemetry into a compact frameless desktop overlay and an independent detailed dashboard: Codex account windows via the documented local app-server, Claude Code subscription windows through its official statusline, Free Claude Code's configured providers and model catalog, optional OpenRouter key-spend information and Claude Console organization token consumption.
+
+**Unknown is not zero or unlimited.** Raw remaining tokens are not inferred from a quota percentage or a plan name. Context window, requests, spend and account rate-limit windows have distinct units and provenance. Claude's reported full context size and current input token count give an exact remaining/total context count when both are available; it is not the subscription token balance. FCC does not expose a universal token balance, so those rows explicitly say that the quota is unavailable. No generation request is sent for monitoring.
 
 ## Install / run
 
-Download the Windows release, extract it, run QuotaDeck.exe. For source installation on Windows (Python 3.11–3.13):
+Download the Windows release, extract it, run QuotaDeck.exe for the floating widget. Click ↗ or double-click the title to open the full dashboard. Drag the title to move; drag the bottom-right corner to resize. Geometry is remembered and a single local collector serves both modes. The tray opens either mode. For source installation on Windows (Python 3.11–3.13):
 
 ```powershell
 ./scripts/install.ps1 -Launch
@@ -21,7 +25,9 @@ Download the Windows release, extract it, run QuotaDeck.exe. For source installa
 Or install into a virtual environment using `pip install -e .`, then `python -m quotadeck widget`. Optional API keys are stored in Windows Credential Manager; configuration/caches are local and contain only normalized telemetry, never raw response bodies. Configure the Claude statusline from settings; an existing custom statusline is preserved.
 
 ```bash
+python -m quotadeck window
 python -m quotadeck demo
+python -m quotadeck demo-widget
 python -m unittest discover -s tests -v
 ```
 

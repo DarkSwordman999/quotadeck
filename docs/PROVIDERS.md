@@ -31,3 +31,9 @@
 ### Проверенная установка на Windows
 
 На Windows 28.12.2026 выполнена установка в отдельное виртуальное окружение через `scripts/install.ps1`, создан ярлык рабочего стола. Все 14 тестов пройдены, CI Windows/Linux [зелёный](https://github.com/DarkSwordman999/quotadeck/actions/runs/52272823758). Тест временной записи Windows Credential Manager прошёл (сохранение, чтение, удаление). Запущенный виджет получил реальные данные Codex и FCC; очередное обновление Codex зафиксировало смену окна при сбросе. Claude statusline установлен без перезаписи прежней строки (её не было); данные подписки ожидают штатного ответа, пробные генерации не выполнялись. Конкретные значения личной квоты не публикуются.
+
+## QuotaDeck 0.2.0: exact context tokens and separate views
+
+The official [Claude Code statusline contract](https://code.claude.com/docs/en/statusline#context-window-fields) distinguishes full context size, current input and auto-compaction percentages. QuotaDeck uses reported context_window_size and total_input_tokens (or the explicit input/cache component counts) when valid. It does not derive raw token counts from a rounded percentage. A context remainder is not a consumer subscription quota. Current response input/cache/output counts are shown as observed usage separately. FCC's selected route is not a measured traffic share or a model-specific quota. Codex percentage windows stay account/provider scoped unless the server supplies another scope.
+
+Unknown totals are rendered as — / —, not zero or unlimited; cached values stay explicitly marked, and expired percent windows become unknown. The full model table and source/reset detail are separate from the compact overlay.
