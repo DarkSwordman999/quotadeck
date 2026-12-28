@@ -820,6 +820,7 @@ class CompactWidget(QWidget):
 
     def menu(self,point):
         m=QMenu(self)
+        m.addAction("Что ещё доступно / What remains",self.controller.show_availability)
         m.addAction("Dashboard / Подробно",self.controller.show_dashboard)
         m.addAction("Refresh / Обновить",self.controller.refresh_now)
         m.addAction("Exit / Выход",self.controller.quit_app)
@@ -1118,6 +1119,7 @@ class Window(QMainWindow):
                 self,
             )
             menu = QMenu(self)
+            menu.addAction("Что ещё доступно / What remains", self.show_availability)
             menu.addAction("Dashboard / Подробно", self.show_dashboard)
             menu.addAction("Widget / Виджет", self.toggle_widget)
             menu.addAction("Refresh / Обновить", self.refresh_now)
@@ -1384,13 +1386,15 @@ def run(demo=False, mode="widget"):
                     command=bytes(s.readAll()).decode("ascii",errors="ignore")
                     if command=="window":window.show_dashboard()
                     elif command=="widget":window.show_widget()
+                    elif command=="availability":window.show_availability()
                     s.disconnectFromServer()
                 sock.readyRead.connect(receive)
                 sock.disconnected.connect(sock.deleteLater)
                 if sock.bytesAvailable():receive()
         server.newConnection.connect(accept)
-    if mode=="widget":
+    if mode in ("widget","availability"):
         window.show_widget()
+        if mode=="availability":window.show_availability()
     else:
         window.show_dashboard()
     result=app.exec()

@@ -14,6 +14,7 @@ def main():
         choices=[
             "widget",
             "window",
+            "availability",
             "demo",
             "demo-widget",
             "snapshot",
@@ -44,7 +45,7 @@ def main():
     else:
         from .ui import run
 
-        raise SystemExit(run(demo=args.command in ("demo","demo-widget"),mode="widget" if args.command in ("widget","demo-widget") else "window"))
+        raise SystemExit(run(demo=args.command in ("demo","demo-widget"),mode="availability" if args.command=="availability" else "widget" if args.command in ("widget","demo-widget") else "window"))
 
 
 if __name__ == "__main__":

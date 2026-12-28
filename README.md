@@ -51,6 +51,7 @@ python -m venv .venv
 pip install -e .
 python -m quotadeck widget
 python -m quotadeck window
+python -m quotadeck availability
 python -m quotadeck demo
 python -m quotadeck demo-widget
 python -m unittest discover -s tests -v
