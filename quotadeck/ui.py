@@ -67,6 +67,9 @@ QPushButton:pressed {background:#101011;}
 QPushButton:disabled {background:#121214;color:#626267;border-color:#242426;}
 QPushButton#primary {background:#bf1727;color:white;border-color:#ec2a38;}
 QPushButton#primary:hover {background:#e32938;}
+QPushButton#quotaSummary {background:#111113;border:1px solid #303036;border-left:3px solid #ff303d;
+    border-radius:5px;text-align:left;padding:7px 9px;color:#e5e5e7;font-weight:600;}
+QPushButton#quotaSummary:hover {background:#1a1a1d;border-color:#ff414e;}
 QProgressBar {background:#2b292d;border:none;border-radius:3px;height:7px;max-height:7px;}
 QProgressBar::chunk {background:#ff303f;border-radius:3px;}
 QScrollArea {border:0;background:#080809;}
@@ -99,7 +102,7 @@ RU = {
     "stale": "КЕШ",
     "models": "МОДЕЛИ",
     "online": "АКТУАЛЬНО",
-    "offline": "НЕДОСТУПНО",
+    "offline": "НЕТ ДАННЫХ",
     "unknown_limit": "Остаток не опубликован",
     "scope": "Область",
     "search": "Поиск по моделям или провайдерам",
@@ -129,7 +132,7 @@ EN = {
     "stale": "CACHE",
     "models": "MODELS",
     "online": "DATA",
-    "offline": "UNAVAILABLE",
+    "offline": "NO DATA",
     "unknown_limit": "Remaining quota not exposed",
     "scope": "Scope",
     "search": "Search models or providers",
@@ -222,6 +225,51 @@ def availability_hint(controller,compact=False):
     return "\n".join(lines),bool(a.exhausted and not a.remaining)
 
 
+def quota_summary_text(controller,compact=False):
+    """Clickable, informative summary; no large action-only CTA."""
+    ru=is_ru(controller.text)
+    a=summarize(controller.snapshots,controller.settings.enabled,controller.settings.names)
+    details=[]
+    for key,enabled in controller.settings.enabled.items():
+        snap=controller.snapshots.get(key)
+        if not enabled or snap is None or snap.stale or snap.status!="ok":continue
+        groups={}
+        for m in snap.metrics:
+            if m.kind=="quota":groups.setdefault(m.scope,[]).append(m)
+        for scope,metrics in groups.items():
+            if quota_state(snap,metrics)!="remaining":continue
+            name={"codex":"Codex","claude":"Claude","fcc":"FCC"}.get(key,controller.settings.names.get(key,key))
+            if scope not in ("account","codex","key"):name=scope
+            values=[human(m.remaining_percent,"%") if m.remaining_percent is not None else human(m.remaining,m.unit) for m in metrics]
+            values=[v for v in values if v!="—"]
+            if values:details.append(name[:24]+" "+" · ".join(values[:2]))
+    if a.all_confirmed_exhausted:
+        first="Известные лимиты исчерпаны" if ru else "Known quotas exhausted"
+    elif details:
+        first=("Остаток: " if ru else "Remaining: ")+details[0]
+        if len(details)>1:first+=f" · +{len(details)-1}"
+    else:
+        first="Остаток не подтверждён" if ru else "No confirmed remainder"
+    if not compact and len(details)>1:first=("Остаток: " if ru else "Remaining: ")+"; ".join(details[:3])
+    unknown=(f"{a.unknown_model_count} моделей без данных" if ru else f"{a.unknown_model_count} models unknown") if a.unknown_model_count else (f"{len(a.unknown)} без данных" if ru else f"{len(a.unknown)} unknown")
+    exhausted=f"{len(a.exhausted)} исчерп." if ru else f"{len(a.exhausted)} exhausted"
+    second=f"{exhausted} · {unknown} · "+("Детали ↗" if ru else "Details ↗")
+    return first+"\n"+second
+
+
+def source_unknown_reason(key,snap,text):
+    ru=is_ru(text)
+    if key=="fcc":
+        return ("FCC не ответил; каталог из кеша" if ru else "FCC unreachable; cached catalog") if snap and snap.stale else (
+            "FCC не публикует квоты моделей" if ru else "FCC does not expose model quotas") if snap and snap.status=="ok" else (
+            "FCC не отвечает; обновите после запуска" if ru else "FCC unreachable; refresh after starting")
+    if key=="claude":
+        return "Нет свежего statusline-снимка" if ru else "No fresh statusline snapshot"
+    if snap is None:return "Ожидает обновления" if ru else "Awaiting refresh"
+    if snap.stale:return "Кеш: источник не ответил" if ru else "Cached: source did not refresh"
+    return "Источник не сообщил лимит" if ru else "Source did not report quota"
+
+
 class AvailabilityDialog(QDialog):
     """One obvious place for the remaining/blocked/unknown quota decision."""
     def __init__(self,controller):
@@ -293,7 +341,7 @@ class AvailabilityDialog(QDialog):
             if not groups:
                 n=len(fcc_rows(snap)) if snap and key=="fcc" else 0
                 caption=f"{n} "+("моделей" if ru else "models") if n else "—"
-                message=("Кеш / источник недоступен" if ru else "Cached / source unavailable") if snap and (snap.stale or snap.status!="ok") else ("Квота не опубликована" if ru else "Quota not reported")
+                message=source_unknown_reason(key,snap,c.text)
                 rows["unknown"].append((name,caption,"—",message,"—"))
             else:
                 for scope,metrics in groups.items():
@@ -338,16 +386,18 @@ class ModelDialog(QDialog):
         super().__init__(parent)
         self.snapshot=snapshot
         self.controller=controller
-        self.rows=fcc_rows(snapshot) if snapshot.provider=="fcc" else list(snapshot.models)
+        self.rows=sorted(snapshot.models,key=lambda r:(r.provider.casefold(),r.model.casefold())) if snapshot.provider=="fcc" else list(snapshot.models)
         ru=is_ru(text)
         self.setWindowTitle("QuotaDeck — "+("Модели FCC" if ru and snapshot.provider=="fcc" else snapshot.provider))
         self.resize(820,520)
         layout=QVBoxLayout(self)
-        layout.addWidget(label_text(f"{text['models']} · {len(self.rows)}","cardTitle"))
+        actual=len(fcc_rows(snapshot)) if snapshot.provider=="fcc" else len(self.rows)
+        providers=len({r.provider_id or r.provider for r in self.rows})
+        layout.addWidget(label_text(f"{text['models']} · {actual} · "+(f"Провайдеры {providers}" if ru else f"Providers {providers}"),"cardTitle"))
         layout.addWidget(muted(snapshot.note))
         if snapshot.provider=="fcc":
-            layout.addWidget(muted("Выбор меняет только отображение, не маршрут FCC. — означает: квота не опубликована." if ru else
-                                   "Selection changes display only, not FCC routing. — means quota not reported."))
+            layout.addWidget(muted("Модель в каталоге не означает доступную квоту. FCC не публикует модельные лимиты; точные остатки проверяются у провайдера. Выбор меняет только отображение." if ru else
+                                   "Catalog presence does not prove availability. FCC does not expose per-model quotas; check the provider. Selection changes display only."))
         filters=QHBoxLayout()
         self.provider=QComboBox()
         self.provider.addItem("Все провайдеры" if ru else "All providers",None)
@@ -377,9 +427,13 @@ class ModelDialog(QDialog):
             # Multiple windows cannot be combined into a single token balance.
             percent=" · ".join(f"{title_for(m,text)}: {metric_value(m,text)}" for m in metrics) if metrics else "—"
             tokens=" · ".join(token_amount(m,text) for m in metrics if m.unit.lower()=="tokens") or "— / —"
-            status={"active":"Текущий маршрут","catalog":"В каталоге","configured":"Настроен"}.get(row.status,row.status) if ru else row.status
+            status={"active":"Текущий маршрут","catalog":"В каталоге","configured":"Каталог не получен"}.get(row.status,row.status) if ru else row.status
             state=quota_state(snapshot,metrics)
-            for j,value in enumerate((row.provider,row.model,status,quota_state_label(state,text),percent,tokens)):
+            model=("Каталог не получен" if ru else "No catalog") if row.status=="configured" else row.model
+            qstatus=quota_state_label(state,text)
+            if state=="unknown" and not metrics and snapshot.provider=="fcc":
+                qstatus=("Кеш / не опубликовано" if ru else "Cache / not reported") if snapshot.stale else ("Не опубликовано" if ru else "Not reported")
+            for j,value in enumerate((row.provider,model,status,qstatus,percent,tokens)):
                 item=QTableWidgetItem(value)
                 if j>=3:item.setToolTip(row.note)
                 if state=="exhausted" and j==3:
@@ -417,7 +471,7 @@ class ModelDialog(QDialog):
 
     def choose(self):
         i=self.table.currentRow()
-        if self.controller is not None and 0<=i<len(self.rows) and not self.table.isRowHidden(i):
+        if self.controller is not None and 0<=i<len(self.rows) and not self.table.isRowHidden(i) and self.rows[i].status in ("active","catalog"):
             self.controller.set_fcc_selection(*model_key(self.rows[i]))
             self.accept()
 
@@ -437,7 +491,7 @@ class FCCPicker(QWidget):
         self.provider.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.provider.setMinimumContentsLength(8)
         self.provider.addItem("Текущий маршрут" if ru else "Current route","")
-        for key,name in sorted({(r.provider_id or r.provider,r.provider) for r in self.rows},key=lambda p:p[1].casefold()):
+        for key,name in sorted({(r.provider_id or r.provider,r.provider) for r in snapshot.models},key=lambda p:p[1].casefold()):
             self.provider.addItem(name,key)
         head.addWidget(self.provider,1)
         all_button=QPushButton(f"{'Все' if ru else 'All'} · {len(self.rows)}")
@@ -490,7 +544,9 @@ class FCCPicker(QWidget):
             j=self.model.findData(selected)
             if selected and j<0:self.model.addItem(selected,selected);j=self.model.count()-1
             if j>=0:self.model.setCurrentIndex(j)
-            self.model.setEnabled(True);self.model.show()
+            self.model.setEnabled(self.model.count()>0);self.model.show()
+            if not self.model.count():
+                self.model.setPlaceholderText("Каталог не получен" if ru else "No catalog")
         else:
             self.model.setEnabled(False);self.model.hide()
         self.provider.blockSignals(False);self.model.blockSignals(False)
@@ -499,23 +555,28 @@ class FCCPicker(QWidget):
             state=quota_state(self.snapshot,model_quota(self.snapshot,row))
             self.detail.setText(f"{caption}: {row.provider} / {row.model} · {quota_state_label(state,self.text)}")
         elif provider:
-            self.detail.setText(("Модель не найдена в текущем каталоге" if ru else "Model missing from current catalog"))
+            self.detail.setText(("Каталог моделей не получен" if ru else "Model catalog not received") if not self.controller.settings.fcc_display_model else ("Модель не найдена в текущем каталоге" if ru else "Model missing from current catalog"))
         else:self.detail.setText(source_model(self.snapshot,self.text))
         while self.quota_layout.count():
             item=self.quota_layout.takeAt(0)
             if item.widget():item.widget().deleteLater()
         metrics=model_quota(self.snapshot,row) if row else []
-        if not metrics:
-            metrics=[Metric("Квота модели" if ru else "Model quota")]
-        for m in metrics:self.quota_layout.addWidget(metric_widget(m,self.text,self.snapshot.stale,compact=self.compact))
-        if not any(m.unit.lower()=="tokens" for m in metrics) and self.compact:
-            self.quota_layout.addWidget(muted("Токены: — / —" if ru else "Tokens: — / —"))
+        if not metrics and self.compact:
+            self.quota_layout.addWidget(muted(("Квота не опубликована · токены — / —" if ru else
+                                              "Quota not reported · tokens — / —")))
+        else:
+            if not metrics:
+                metrics=[Metric("Квота модели" if ru else "Model quota")]
+            for m in metrics:self.quota_layout.addWidget(metric_widget(m,self.text,self.snapshot.stale,compact=self.compact))
+            if not any(m.unit.lower()=="tokens" for m in metrics) and self.compact:
+                self.quota_layout.addWidget(muted("Токены: — / —" if ru else "Tokens: — / —"))
 
     def provider_selected(self,index):
         provider=self.provider.itemData(index) or ""
         if not provider:self.controller.set_fcc_selection("","");return
         row=next((r for r in self.rows if (r.provider_id or r.provider)==provider),None)
         if row:self.controller.set_fcc_selection(*model_key(row))
+        else:self.controller.set_fcc_selection(provider,"")
 
     def model_selected(self,index):
         model=self.model.itemData(index)
@@ -734,11 +795,13 @@ class CompactWidget(QWidget):
         hide=QToolButton();hide.setText("×");hide.setToolTip("Hide / Свернуть")
         hide.clicked.connect(self.hide_widget);head.addWidget(hide)
         layout.addLayout(head)
-        self.availability_button=QPushButton("Что ещё доступно  ↗" if is_ru(controller.text) else "What remains  ↗")
-        self.availability_button.setObjectName("primary")
+        self.availability_button=QPushButton()
+        self.availability_button.setObjectName("quotaSummary")
+        self.availability_button.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
         self.availability_button.clicked.connect(controller.show_availability)
         layout.addWidget(self.availability_button)
         self.quota_hint=muted("")
+        self.quota_hint.hide()
         layout.addWidget(self.quota_hint)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -831,7 +894,8 @@ class CompactWidget(QWidget):
             item=self.rows.takeAt(0)
             if item.widget():item.widget().deleteLater()
         c=self.controller;text=c.text;ru=is_ru(text)
-        self.availability_button.setText("Что ещё доступно  ↗" if ru else "What remains  ↗")
+        self.availability_button.setText(quota_summary_text(c,compact=True))
+        self.availability_button.setToolTip(availability_hint(c)[0])
         for key,enabled in c.settings.enabled.items():
             if not enabled:continue
             snap=c.snapshots.get(key,unavailable(key,"pending",text["wait"]))
@@ -851,7 +915,9 @@ class CompactWidget(QWidget):
             if not candidates:
                 candidates=[m for m in snap.metrics if m.kind=="usage" and m.unit.lower()=="tokens"]
             if not candidates:
-                candidates=[Metric("Остаток квоты" if ru else "Remaining quota")]
+                gl.addWidget(muted(source_unknown_reason(key,snap,text)+" · "+("токены — / —" if ru else "tokens — / —")))
+                self.rows.addWidget(group)
+                continue
             for m in candidates[:6]:
                 gl.addWidget(metric_widget(m,text,snap.stale,compact=True))
             if any(m.unit.lower()!="tokens" for m in candidates):
@@ -1075,10 +1141,12 @@ class Window(QMainWindow):
             stats.addWidget(block,1)
         outer.addLayout(stats)
         self.availability_button=QPushButton()
-        self.availability_button.setObjectName("primary")
+        self.availability_button.setObjectName("quotaSummary")
+        self.availability_button.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
         self.availability_button.clicked.connect(self.show_availability)
         outer.addWidget(self.availability_button)
         self.quota_hint=muted("")
+        self.quota_hint.hide()
         outer.addWidget(self.quota_hint)
         self.tabs=QTabWidget()
         self.scroll = QScrollArea()
@@ -1148,7 +1216,7 @@ class Window(QMainWindow):
         self.refresh.setText(self.text["refresh"])
         self.subtitle.setText(self.text["subtitle"])
         ru=self.text is RU
-        self.availability_button.setText("Что ещё доступно  ↗" if ru else "What remains  ↗")
+        self.availability_button.setText(quota_summary_text(self))
         self.tabs.setTabText(0,"Обзор квот" if ru else "Quota overview")
         self.tabs.setTabText(1,"Все модели" if ru else "All models")
         self.model_search.setPlaceholderText(self.text["search"])
@@ -1197,7 +1265,8 @@ class Window(QMainWindow):
         self.update_models()
         hint,blocked=availability_hint(self)
         self.quota_hint.setText(hint)
-        self.quota_hint.setStyleSheet("color:#ff414e;font-weight:600;" if blocked else "")
+        self.availability_button.setText(quota_summary_text(self))
+        self.availability_button.setToolTip(hint)
         if hasattr(self,"compact"):
             self.compact.redraw()
         self.telemetry_changed.emit()

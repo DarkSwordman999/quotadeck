@@ -9,7 +9,7 @@ import unittest
 
 try:
     from PySide6.QtWidgets import QApplication
-    from quotadeck.ui import Window, STYLESHEET, token_amount, progress, RU, FCCPicker, ModelDialog, model_quota
+    from quotadeck.ui import Window, STYLESHEET, token_amount, progress, RU, FCCPicker, ModelDialog, model_quota, quota_summary_text, source_unknown_reason
     from quotadeck.model import Metric, ModelRow, Snapshot
     from PySide6.QtCore import Qt
 except ImportError:
@@ -126,7 +126,8 @@ class WidgetTests(unittest.TestCase):
             w=Window(Path(work),auto_refresh=False,demo=True)
             w.show_widget()
             app.processEvents()
-            self.assertIn("доступно",w.compact.availability_button.text())
+            self.assertIn("Детали",w.compact.availability_button.text())
+            self.assertIn("Остаток",w.compact.availability_button.text())
             self.assertTrue(w.compact.availability_button.isVisible())
             w.compact.availability_button.click()
             app.processEvents()
@@ -145,3 +146,30 @@ class WidgetTests(unittest.TestCase):
             w.show_availability()
             self.assertEqual(d.tabs.currentIndex(),1)
             d.hide();w.compact.hide();w.close()
+
+
+    def test_summary_is_informative_and_uncatalogued_provider_visible(self):
+        app=QApplication.instance() or QApplication([])
+        app.setStyleSheet(STYLESHEET)
+        with tempfile.TemporaryDirectory() as work:
+            w=Window(Path(work),auto_refresh=False,demo=True)
+            w.snapshots={"codex":Snapshot("codex","ok","fixture",metrics=(
+                Metric.percent("5h","account",39),Metric.percent("7d","account",42))),
+                "fcc":Snapshot("fcc","ok","fixture",models=(
+                    ModelRow("A","model-a","catalog",provider_id="a"),
+                    ModelRow("B","Catalog unavailable","configured",provider_id="b"),
+                ))}
+            w.redraw()
+            self.assertIn("61%",quota_summary_text(w,True))
+            self.assertIn("58%",quota_summary_text(w,True))
+            self.assertIn("Детали",w.compact.availability_button.text())
+            picker=next(card.fcc_picker for card in w.cards if hasattr(card,"fcc_picker"))
+            self.assertGreaterEqual(picker.provider.findData("b"),0)
+            picker.provider_selected(picker.provider.findData("b"))
+            self.assertIn("Каталог",picker.detail.text())
+            self.assertFalse(picker.model.isEnabled())
+            dialog=ModelDialog(w,w.snapshots["fcc"],RU,w)
+            self.assertEqual(dialog.table.rowCount(),2)
+            self.assertEqual(dialog.table.item(1,1).text(),"Каталог не получен")
+            self.assertIn("не публикует",source_unknown_reason("fcc",w.snapshots["fcc"],RU))
+            w.close()
