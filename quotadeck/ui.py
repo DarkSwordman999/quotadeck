@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import logging
+import time
 import sys
 
 from PySide6.QtCore import Qt, QObject, Signal, Slot, QRunnable, QThreadPool, QTimer, QLockFile
@@ -45,7 +46,7 @@ from .service import collect_all
 from .telemetry import merge_observations
 from .fcc_launch import start_observed_fcc
 from .providers import retain_fcc_catalog
-from .probe import eligible_scopes, schedule_next, run_probe, observer_live
+from .probe import eligible_scopes, reserve_manual_batch, run_probe, observer_live, record_probe_status, probe_results
 from .claude_hook import install_hook, uninstall_hook
 
 STYLESHEET = """
@@ -195,6 +196,39 @@ def fcc_rows(snapshot):
 
 def model_quota(snapshot,row):
     return scoped_model_quotas(snapshot,row)
+
+
+def model_status(snapshot,row,text,controller=None,attempts=None):
+    ru=is_ru(text)
+    metrics=model_quota(snapshot,row)
+    state=quota_state(snapshot,metrics)
+    if state=="remaining": return "Есть остаток" if ru else "Remaining"
+    if state=="exhausted": return "Исчерпан" if ru else "Exhausted"
+    scope=row.provider_id+"/"+row.model
+    if not snapshot.stale and any(m.kind=="unlimited" and m.scope==scope for m in snapshot.metrics):
+        return "Без лимита" if ru else "Unlimited"
+    if snapshot.stale: return "Кеш · нет связи" if ru else "Cached · offline"
+    if metrics and any(m.expired() for m in metrics):
+        return "Замер устарел" if ru else "Measurement expired"
+    if row.status=="configured":return "Нет каталога" if ru else "No catalog"
+    checks=attempts if attempts is not None else probe_results(controller.root) if controller else {}
+    if scope in checks:
+        status=checks[scope][0]
+        if status==0 or (status>=400 and status!=429):
+            return "Ошибка проверки" if ru else "Check failed"
+        return "Проверено · лимит не сообщён" if ru else "Checked · no quota reported"
+    if scope in eligible_scopes(snapshot,row.provider_id):
+        return "Готов к проверке" if ru else "Ready to check"
+    return "Провайдер не сообщает" if ru else "Provider does not report"
+
+
+def quantity_text(metric,text,stale=False):
+    if metric.unit=="tokens": return token_amount(metric,text,stale)
+    historical=metric.observed_at is not None and (stale or metric.expired())
+    if metric.expired() and not historical:return "— / —"
+    prefix=("было " if is_ru(text) else "was ") if historical else ""
+    unit=("запр." if is_ru(text) else "requests") if metric.unit=="requests" else metric.unit
+    return prefix+human(metric.remaining,metric.unit)+" / "+human(metric.limit,metric.unit)+" "+unit
 
 
 def quota_state_label(state,text):
@@ -395,15 +429,15 @@ class ModelDialog(QDialog):
         self.rows=sorted(snapshot.models,key=lambda r:(r.provider.casefold(),r.model.casefold())) if snapshot.provider=="fcc" else list(snapshot.models)
         ru=is_ru(text)
         self.setWindowTitle("QuotaDeck — "+("Модели FCC" if ru and snapshot.provider=="fcc" else snapshot.provider))
-        self.resize(820,520)
+        self.resize(1050,590)
         layout=QVBoxLayout(self)
         actual=len(fcc_rows(snapshot)) if snapshot.provider=="fcc" else len(self.rows)
         providers=len({r.provider_id or r.provider for r in self.rows})
         layout.addWidget(label_text(f"{text['models']} · {actual} · "+(f"Провайдеры {providers}" if ru else f"Providers {providers}"),"cardTitle"))
         layout.addWidget(muted(snapshot.note))
         if snapshot.provider=="fcc":
-            layout.addWidget(muted("Каталог не равен квоте. Включите «FCC с учётом квот» в настройках: остаток появляется после обычного запроса, если провайдер отдаёт числовые заголовки. Пул может быть общим; выбор меняет только отображение." if ru else
-                                   "Catalog is not quota. Enable FCC quota observation in settings: normal requests may expose numeric headers. Pools can be shared; selection changes display only."))
+            layout.addWidget(muted("Осталось / всего — фактические данные провайдера. Серый замер устарел. «Провайдер не сообщает» не значит безлимит. Проверка по кнопке расходует квоту; фоновых проб нет." if ru else
+                                   "Remaining / total is provider data. Gray measurements are expired. Not reported is not unlimited. Button-triggered tests consume quota; no background tests."))
         filters=QHBoxLayout()
         self.provider=QComboBox()
         self.provider.addItem("Все провайдеры" if ru else "All providers",None)
@@ -417,14 +451,14 @@ class ModelDialog(QDialog):
         filters.addWidget(self.availability,1)
         self.search=QLineEdit();self.search.setPlaceholderText(text["search"])
         filters.addWidget(self.search,2);layout.addLayout(filters)
-        self.table=QTableWidget(len(self.rows),6)
-        self.table.setHorizontalHeaderLabels(["Провайдер","Модель","Маршрут","Квота","Остаток %","Токены остаток / всего"] if ru else
-                                             ["Provider","Model","Route","Quota status","Remaining %","Tokens remaining / total"])
+        self.table=QTableWidget(len(self.rows),7)
+        self.table.setHorizontalHeaderLabels(["Провайдер","Модель","Маршрут","Статус лимита","Остаток %","Осталось / всего","Замер"] if ru else
+                                             ["Provider","Model","Route","Quota status","Remaining %","Remaining / total","Measured"])
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setAlternatingRowColors(True)
-        for i in [0,2,3,4]:
+        for i in [0,2,3,4,6]:
             self.table.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(5,QHeaderView.Stretch)
@@ -437,6 +471,14 @@ class ModelDialog(QDialog):
         buttons=QHBoxLayout()
         self.count=muted("");buttons.addWidget(self.count,1)
         if controller and snapshot.provider=="fcc":
+            self.probe_button=QPushButton("Проверить модель" if ru else "Check model")
+            self.probe_button.clicked.connect(self.check_model)
+            self.table.itemSelectionChanged.connect(self.update_probe_button)
+            buttons.addWidget(self.probe_button)
+            check_all=QPushButton("Проверить лимиты" if ru else "Check quotas")
+            check_all.setObjectName("primary")
+            check_all.clicked.connect(controller.check_limits)
+            buttons.addWidget(check_all)
             select=QPushButton("Показать в виджете" if ru else "Show in widget")
             select.setObjectName("primary")
             select.clicked.connect(self.choose)
@@ -447,37 +489,57 @@ class ModelDialog(QDialog):
         self.filter()
         if controller and snapshot.provider=="fcc":
             controller.telemetry_changed.connect(self.sync_telemetry)
+            self.update_probe_button()
 
     def sync_telemetry(self):
         current=self.controller.snapshots.get("fcc")
         if current is None:
             return
+        selected=self.table.currentRow()
+        current_key=model_key(self.rows[selected]) if 0<=selected<len(self.rows) else None
         self.snapshot=current
-        # The catalogue is stable during a dialog session. Refresh all visible quota cells.
+        updated=sorted(current.models,key=lambda r:(r.provider.casefold(),r.model.casefold()))
+        if updated!=self.rows:
+            self.rows=updated
+            self.table.setRowCount(len(updated))
+            provider=self.provider.currentData()
+            self.provider.blockSignals(True)
+            self.provider.clear()
+            self.provider.addItem("Все провайдеры" if is_ru(self.text) else "All providers",None)
+            for key,name in sorted({(r.provider_id or r.provider,r.provider) for r in updated},key=lambda p:p[1].casefold()):
+                self.provider.addItem(name,key)
+            self.provider.setCurrentIndex(max(0,self.provider.findData(provider)))
+            self.provider.blockSignals(False)
         self.populate_rows()
         self.filter()
+        if current_key:
+            index=next((i for i,r in enumerate(self.rows) if model_key(r)==current_key),-1)
+            if index>=0 and not self.table.isRowHidden(index): self.table.selectRow(index)
+        self.update_probe_button()
 
     def populate_rows(self):
         snapshot=self.snapshot
         text=self.text
         ru=is_ru(text)
+        attempts=probe_results(self.controller.root) if self.controller else {}
         for i,row in enumerate(self.rows):
             metrics=model_quota(snapshot,row)
             # Multiple windows cannot be combined into a single token balance.
             percent=" · ".join(f"{title_for(m,text)}: {metric_value(m,text,snapshot.stale)}" for m in metrics) if metrics else "—"
-            tokens=" · ".join(token_amount(m,text,snapshot.stale) for m in metrics if m.unit.lower()=="tokens") or "— / —"
+            tokens=" · ".join(f"{title_for(m,text)}: {quantity_text(m,text,snapshot.stale)}" for m in metrics) or "— / —"
             status={"active":"Текущий маршрут","catalog":"В каталоге","configured":"Каталог не получен"}.get(row.status,row.status) if ru else row.status
             state=quota_state(snapshot,metrics)
             model=("Каталог не получен" if ru else "No catalog") if row.status=="configured" else row.model
-            qstatus=quota_state_label(state,text)
-            if state=="unknown" and not metrics and snapshot.provider=="fcc":
-                qstatus=("Кеш / не опубликовано" if ru else "Cache / not reported") if snapshot.stale else ("Не опубликовано" if ru else "Not reported")
-            for j,value in enumerate((row.provider,model,status,qstatus,percent,tokens)):
+            qstatus=model_status(snapshot,row,text,self.controller,attempts) if snapshot.provider=="fcc" else quota_state_label(state,text)
+            measured=max((m.observed_at for m in metrics if m.observed_at is not None),default=None)
+            if measured is None and (row.provider_id+"/"+row.model) in attempts:
+                measured=attempts[row.provider_id+"/"+row.model][1]
+            for j,value in enumerate((row.provider,model,status,qstatus,percent,tokens,clock_text(measured))):
                 item=QTableWidgetItem(value)
                 if j>=3:item.setToolTip(" · ".join(m.note for m in metrics) or row.note)
-                if state=="exhausted" and j==3:
+                if j==3:
                     from PySide6.QtGui import QColor
-                    item.setForeground(QColor("#ff414e"))
+                    item.setForeground(QColor("#ff414e" if state=="exhausted" else "#e8e8ec" if state=="remaining" else "#a1a1aa"))
                 self.table.setItem(i,j,item)
 
     def filter(self,*_):
@@ -492,6 +554,41 @@ class ModelDialog(QDialog):
             self.table.setRowHidden(i,hidden)
             visible+=not hidden
         self.count.setText(f"{visible} / {len(self.rows)}")
+
+    def update_probe_button(self):
+        if not hasattr(self,"probe_button"):return
+        i=self.table.currentRow()
+        candidate=self.rows[i] if 0<=i<len(self.rows) and not self.table.isRowHidden(i) else None
+        scope=candidate.provider_id+"/"+candidate.model if candidate else ""
+        busy=getattr(self,"_checking",False)
+        supported=candidate is not None and scope in eligible_scopes(self.snapshot,candidate.provider_id)
+        self.probe_button.setEnabled(bool(supported and not busy and observer_live(self.controller.root)))
+        self.probe_button.setToolTip("Короткая проверка расходует квоту; доступно для поддерживаемых текстовых моделей" if is_ru(self.text) else "Short test consumes quota; supported text models only")
+
+    def check_model(self):
+        i=self.table.currentRow()
+        if not 0<=i<len(self.rows) or self.table.isRowHidden(i) or not observer_live(self.controller.root):return
+        row=self.rows[i];scope=row.provider_id+"/"+row.model
+        if scope not in eligible_scopes(self.snapshot,row.provider_id):return
+        ru=is_ru(self.text)
+        if QMessageBox.question(self,"FCC",("Проверить "+scope+" одним коротким запросом? Расходуется квота провайдера; при платном тарифе возможны расходы.") if ru else ("Check "+scope+" with one short request? This consumes provider quota and may incur costs."))!=QMessageBox.StandardButton.Yes:return
+        self._checking=True;self._check_started=time.time();self.update_probe_button()
+        self._manual_worker=ManualProbeWorker(self.controller.root,self.controller.settings.fcc_port,scope)
+        self._manual_worker.signals.finished.connect(self.probe_finished)
+        QThreadPool.globalInstance().start(self._manual_worker)
+
+    def probe_finished(self,status):
+        self._checking=False
+        self.controller.sync_observer()
+        self.sync_telemetry()
+        ru=is_ru(self.text)
+        fresh=[m for m in self.snapshot.metrics if m.observed_at is not None and m.observed_at>=getattr(self,"_check_started",0)]
+        if fresh:
+            latest=max(fresh,key=lambda m:m.observed_at)
+            self.count.setText(("Получен лимит: " if ru else "Quota reported: ")+latest.scope)
+        else:
+            self.count.setText(("Проверено · нет лимита в ответе" if ru else "Checked · no quota reported") if status else ("Нет ответа либо исчерпан бюджет проверок" if ru else "No response or test budget exhausted"))
+        self.update_probe_button()
 
     def choose(self):
         i=self.table.currentRow()
@@ -518,10 +615,10 @@ class FCCPicker(QWidget):
         for key,name in sorted({(r.provider_id or r.provider,r.provider) for r in snapshot.models},key=lambda p:p[1].casefold()):
             self.provider.addItem(name,key)
         head.addWidget(self.provider,1)
-        all_button=QPushButton(f"{'Все' if ru else 'All'} · {len(self.rows)}")
+        all_button=QPushButton(f"{'Все модели и лимиты' if ru else 'All models and quotas'} · {len(self.rows)}")
         all_button.setToolTip("Полный список моделей / Full model list")
         all_button.clicked.connect(lambda:ModelDialog(self,snapshot,text,controller).exec())
-        head.addWidget(all_button);layout.addLayout(head)
+        layout.addLayout(head);layout.addWidget(all_button)
         self.model=QComboBox();self.model.setEditable(True)
         self.model.setInsertPolicy(QComboBox.NoInsert)
         self.model.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
@@ -576,8 +673,7 @@ class FCCPicker(QWidget):
         self.provider.blockSignals(False);self.model.blockSignals(False)
         if row:
             caption=("Выбранная модель" if ru else "Viewed model") if provider else ("Текущий маршрут" if ru else "Current route")
-            state=quota_state(self.snapshot,model_quota(self.snapshot,row))
-            self.detail.setText(f"{caption}: {row.provider} / {row.model} · {quota_state_label(state,self.text)}")
+            self.detail.setText(f"{caption}: {row.provider} / {row.model} · {model_status(self.snapshot,row,self.text,self.controller)}")
         elif provider:
             self.detail.setText(("Каталог моделей не получен" if ru else "Model catalog not received") if not self.controller.settings.fcc_display_model else ("Модель не найдена в текущем каталоге" if ru else "Model missing from current catalog"))
         else:self.detail.setText(source_model(self.snapshot,self.text))
@@ -855,6 +951,11 @@ class CompactWidget(QWidget):
         self.availability_button.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
         self.availability_button.clicked.connect(controller.show_availability)
         layout.addWidget(self.availability_button)
+        self.check_button=QPushButton("Проверить лимиты" if is_ru(controller.text) else "Check quotas")
+        self.check_button.setObjectName("primary")
+        self.check_button.setToolTip("Ручная проверка FCC / Manual FCC quota check")
+        self.check_button.clicked.connect(controller.check_limits)
+        layout.addWidget(self.check_button)
         self.quota_hint=muted("")
         self.quota_hint.hide()
         layout.addWidget(self.quota_hint)
@@ -949,6 +1050,9 @@ class CompactWidget(QWidget):
             item=self.rows.takeAt(0)
             if item.widget():item.widget().deleteLater()
         c=self.controller;text=c.text;ru=is_ru(text)
+        self.check_button.setText("Проверить лимиты" if ru else "Check quotas")
+        self.check_button.setVisible(c.settings.enabled.get("fcc",False))
+        self.check_button.setEnabled(not getattr(c,"_checking_limits",False))
         self.availability_button.setText(quota_summary_text(c,compact=True))
         self.availability_button.setToolTip(availability_hint(c)[0])
         for key,enabled in c.settings.enabled.items():
@@ -1059,13 +1163,6 @@ class SettingsDialog(QDialog):
         observe.clicked.connect(self._observe_fcc)
         layout.addWidget(observe)
         layout.addWidget(muted("Groq · SambaNova · Mistral: реальные заголовки обычных запросов, если провайдер их публикует. Срок актуальности до 60 секунд." if is_ru(text) else "Groq · SambaNova · Mistral: actual headers on normal traffic, when provided; freshness up to 60 seconds."))
-        self.probe_provider=QComboBox()
-        self.probe_provider.addItem("Не расходовать квоту (по умолчанию)" if is_ru(text) else "No test requests (default)","")
-        for provider in ("groq","mistral","sambanova"):
-            self.probe_provider.addItem(provider,provider)
-        self.probe_provider.setCurrentIndex(max(0,self.probe_provider.findData(settings.fcc_auto_probe_provider)))
-        form.addRow("Автопроверка FCC" if is_ru(text) else "FCC automatic tests",self.probe_provider)
-        layout.addWidget(muted("Опционально: не более 6 коротких запросов в сутки через выбранного провайдера, по одному каждые 20 минут. Может расходовать платную квоту. Обычный пассивный сбор работает и без этого." if is_ru(text) else "Optional: up to 6 short requests per UTC day, one every 20 minutes, for the selected provider. May incur charges. Passive observation needs no tests."))
         save = QPushButton(text["apply"])
         save.setObjectName("primary")
         save.clicked.connect(self._save)
@@ -1102,11 +1199,6 @@ class SettingsDialog(QDialog):
             )
 
     def _save(self):
-        chosen=self.probe_provider.currentData()
-        if chosen and chosen!=self.settings.fcc_auto_probe_provider:
-            confirmed=QMessageBox.question(self,"FCC",("Разрешить автоматически отправлять до 6 коротких запросов в сутки провайдеру "+chosen+"? Это расходует квоту и может стоить денег. Маршрут FCC не меняется.") if is_ru(self.text) else ("Allow up to 6 automatic test requests daily via "+chosen+"? They consume quota and may cost money. FCC route is not changed."))
-            if confirmed != QMessageBox.StandardButton.Yes:
-                return
         vault = Vault()
         try:
             for name, key in self.keys.items():
@@ -1123,7 +1215,6 @@ class SettingsDialog(QDialog):
                 "Credentials could not be stored securely; no plaintext fallback.",
             )
             return
-        self.settings.fcc_auto_probe_provider=chosen
         self.settings.refresh_seconds = self.interval.value()
         self.settings.fcc_port = self.port.value()
         self.settings.language = self.lang.currentText()
@@ -1160,17 +1251,45 @@ class Worker(QRunnable):
         self.signals.finished.emit(r)
 
 
-class ProbeWorker(QRunnable):
+class ManualProbeSignals(QObject):
+    finished=Signal(int)
+
+
+class ManualProbeWorker(QRunnable):
+    def __init__(self,root,port,scope):
+        super().__init__()
+        self.root=root;self.port=port;self.scope=scope
+        self.signals=ManualProbeSignals()
+    def run(self):
+        status=0
+        try:
+            scopes=reserve_manual_batch(self.root,(self.scope,),max_per_click=1)
+            if scopes:
+                try:status=run_probe(self.port,self.scope)
+                finally:record_probe_status(self.root,self.scope,status)
+        except Exception:
+            logging.warning("fcc_manual_probe_failed")
+        self.signals.finished.emit(status)
+
+
+class BatchProbeWorker(QRunnable):
     def __init__(self,root,port,scopes):
         super().__init__()
         self.root=root;self.port=port;self.scopes=scopes
+        self.signals=ManualProbeSignals()
     def run(self):
+        count=0
         try:
-            scope=schedule_next(self.root,self.scopes)
-            if scope:
-                run_probe(self.port,scope)
-        except (OSError,ValueError,RuntimeError,TimeoutError):
-            logging.warning("fcc_probe_attempt_failed")
+            reserved=reserve_manual_batch(self.root,self.scopes)
+            for scope in reserved:
+                count+=1
+                status=0
+                try:status=run_probe(self.port,scope)
+                except Exception:logging.warning("fcc_batch_probe_failed")
+                finally:record_probe_status(self.root,scope,status)
+        except Exception:
+            logging.warning("fcc_batch_reservation_failed")
+        self.signals.finished.emit(count)
 
 
 class Window(QMainWindow):
@@ -1217,8 +1336,10 @@ class Window(QMainWindow):
         branding.addWidget(self.subtitle)
         head.addLayout(branding, 1)
         self.refresh = QPushButton()
-        self.refresh.setObjectName("primary")
         self.refresh.clicked.connect(self.refresh_now)
+        self.check_button=QPushButton("Проверить лимиты" if is_ru(self.text) else "Check quotas")
+        self.check_button.setObjectName("primary")
+        self.check_button.clicked.connect(self.check_limits)
         head.addWidget(self.refresh)
         self.widget_button=QToolButton()
         self.widget_button.setText("▤")
@@ -1247,6 +1368,7 @@ class Window(QMainWindow):
         self.availability_button.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
         self.availability_button.clicked.connect(self.show_availability)
         outer.addWidget(self.availability_button)
+        outer.addWidget(self.check_button)
         self.quota_hint=muted("")
         self.quota_hint.hide()
         outer.addWidget(self.quota_hint)
@@ -1282,9 +1404,6 @@ class Window(QMainWindow):
         self.observer_timer = QTimer(self)
         self.observer_timer.setInterval(3000)
         self.observer_timer.timeout.connect(self.sync_observer)
-        self.probe_timer=QTimer(self)
-        self.probe_timer.setInterval(60000)
-        self.probe_timer.timeout.connect(self.auto_probe)
         self.resized = QTimer(self)
         self.resized.setSingleShot(True)
         self.resized.timeout.connect(self.reflow)
@@ -1315,7 +1434,6 @@ class Window(QMainWindow):
         if auto_refresh:
             self.timer.start()
             self.observer_timer.start()
-            self.probe_timer.start()
             QTimer.singleShot(100, self.refresh_now)
 
     @property
@@ -1450,7 +1568,6 @@ class Window(QMainWindow):
         self.closing=True
         self.timer.stop()
         self.observer_timer.stop()
-        self.probe_timer.stop()
         self.compact.save_layout()
         self.compact.hide()
         if self.availability_dialog:self.availability_dialog.close()
@@ -1470,19 +1587,40 @@ class Window(QMainWindow):
             self._telemetry_signature = None
             self.sync_observer(redraw=False)
 
-    def auto_probe(self):
-        provider=self.settings.fcc_auto_probe_provider
-        if self.demo or not provider or not self.settings.enabled.get("fcc") or not observer_live(self.root):
+    def check_limits(self):
+        ru=is_ru(self.text)
+        if self.demo or getattr(self,"_checking_limits",False):return
+        scopes=eligible_scopes(self._fcc_base,"all")
+        if not scopes or not observer_live(self.root):
+            QMessageBox.information(self,"FCC","Запустите FCC с учётом квот и дождитесь каталога моделей." if ru else "Start FCC with quota observation and wait for its catalogue.")
             return
-        scopes=eligible_scopes(self._fcc_base,provider)
-        if scopes:
-            QThreadPool.globalInstance().start(ProbeWorker(self.root,self.settings.fcc_port,scopes))
+        warning=("Проверить до трёх моделей — по одной на поддерживаемого провайдера? Следующее нажатие проверит другие модели. Всего максимум 6 запросов в сутки. Проверка расходует квоту и может стоить денег." if ru else "Check up to three models, one per supported provider? Next click rotates model IDs. At most six tests daily. Tests consume quota and may incur costs.")
+        if QMessageBox.question(self,"FCC",warning)!=QMessageBox.StandardButton.Yes:return
+        self._checking_limits=True
+        self.check_button.setEnabled(False);self.compact.check_button.setEnabled(False)
+        self.compact.state.setText("Проверяем лимиты…" if ru else "Checking limits…")
+        self.footer.setText("Проверяем лимиты FCC…" if ru else "Checking FCC quotas…")
+        self._batch_worker=BatchProbeWorker(self.root,self.settings.fcc_port,scopes)
+        self._batch_worker.signals.finished.connect(self.batch_finished)
+        QThreadPool.globalInstance().start(self._batch_worker)
+
+    def batch_finished(self,count):
+        self._checking_limits=False
+        self.check_button.setEnabled(True);self.compact.check_button.setEnabled(True)
+        self.sync_observer()
+        ru=is_ru(self.text)
+        message=((f"Выполнено проверок: {count}" if ru else f"Tests completed: {count}") if count
+                 else ("Дневной бюджет проверок исчерпан или источник недоступен." if ru else "Daily test budget exhausted or source unavailable."))
+        self.footer.setText(message)
+        self.show_availability()
+        self.availability_dialog.summary.setToolTip(message)
+        if count==0: QMessageBox.information(self,"FCC",message)
 
     def sync_observer(self, redraw=True):
         if self.demo or self._fcc_base is None or not self.settings.enabled.get('fcc'):
             return
         merged = merge_observations(self._fcc_base, self.root)
-        fingerprint = (merged, tuple(m.expired() for m in merged.metrics))
+        fingerprint = (merged, tuple(m.expired() for m in merged.metrics), tuple(sorted(probe_results(self.root).items())))
         if fingerprint != self._telemetry_signature:
             self._telemetry_signature = fingerprint
             self.snapshots['fcc'] = merged
@@ -1531,7 +1669,6 @@ class Window(QMainWindow):
             self.update_text()
             self.redraw()
             self.refresh_now()
-            self.auto_probe()
 
     def closeEvent(self,event):
         if not self.closing and hasattr(self,"compact") and self.compact.isVisible():

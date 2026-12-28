@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from quotadeck.model import Snapshot,ModelRow
-from quotadeck.probe import eligible_scopes,schedule_next,run_probe,INTERVAL,DAILY_LIMIT
+from quotadeck.probe import eligible_scopes,reserve_manual_batch,run_probe,DAILY_LIMIT,record_probe_status,probe_results
 from quotadeck.storage import atomic_json,Settings
 
 class ProbeTests(unittest.TestCase):
@@ -15,24 +15,37 @@ class ProbeTests(unittest.TestCase):
         snap=Snapshot("fcc","ok","fixture",models=rows)
         self.assertEqual(eligible_scopes(snap,"groq"),("groq/openai/gpt-oss-120b","groq/openai/gpt-oss-20b"))
         self.assertEqual(eligible_scopes(snap.as_stale("offline"),"groq"),())
-        self.assertEqual(Settings().fcc_auto_probe_provider,"")
+        self.assertFalse(hasattr(Settings(),"fcc_auto_probe_provider"))
 
-    def test_budget_rotation_persistence_and_corruption(self):
+    def test_all_providers_and_probe_status_separate(self):
+        rows=(ModelRow("Groq","openai/gpt-oss-20b",provider_id="groq"),
+              ModelRow("Mistral","mistral-small-latest",provider_id="mistral"),
+              ModelRow("Agnes","agnes",provider_id="agnes"))
+        snap=Snapshot("fcc","ok","fixture",models=rows)
+        self.assertEqual(eligible_scopes(snap,"all"),("groq/openai/gpt-oss-20b","mistral/mistral-small-latest"))
+        with TemporaryDirectory() as work:
+            root=Path(work)
+            record_probe_status(root,"groq/openai/gpt-oss-20b",500)
+            self.assertEqual(probe_results(root)["groq/openai/gpt-oss-20b"][0],500)
+            self.assertFalse(snap.metrics)
+
+    def test_manual_budget_rotation_persistence_and_corruption(self):
         with TemporaryDirectory() as work:
             root=Path(work)
             now=datetime(2026,1,1,8,tzinfo=timezone.utc).timestamp()
-            scopes=("groq/openai/gpt-oss-120b","groq/openai/gpt-oss-20b")
-            self.assertIsNone(schedule_next(root,scopes,now))
-            for i in range(DAILY_LIMIT):
-                at=now+i*INTERVAL
-                atomic_json(root/"fcc-observer-heartbeat.json",{"time":at})
-                self.assertEqual(schedule_next(root,scopes,at),scopes[i%2])
-                self.assertIsNone(schedule_next(root,scopes,at+1))
-            end=now+DAILY_LIMIT*INTERVAL
-            atomic_json(root/"fcc-observer-heartbeat.json",{"time":end})
-            self.assertIsNone(schedule_next(root,scopes,end))
-            (root/"fcc-probe-state.json").write_text("bad")
-            self.assertIsNone(schedule_next(root,scopes,end))
+            scopes=("groq/openai/gpt-oss-120b","groq/openai/gpt-oss-20b","mistral/mistral-small-latest","sambanova/gpt-oss-120b")
+            self.assertEqual(reserve_manual_batch(root,scopes,now=now),())
+            atomic_json(root/"fcc-observer-heartbeat.json",{"time":now})
+            a=reserve_manual_batch(root,scopes,now=now)
+            self.assertEqual(len(a),3)
+            self.assertEqual(reserve_manual_batch(root,scopes,now=now+1),())
+            b=reserve_manual_batch(root,scopes,now=now+6)
+            self.assertEqual(len(b),3)
+            self.assertIn("groq/openai/gpt-oss-20b",b)
+            self.assertEqual(len(a)+len(b),DAILY_LIMIT)
+            self.assertEqual(reserve_manual_batch(root,scopes,now=now+12),())
+            (root/"fcc-manual-budget.json").write_text("bad")
+            self.assertEqual(reserve_manual_batch(root,scopes,now=now+18),())
 
     def test_only_one_http_request_no_network(self):
         with patch("quotadeck.probe.http.client.HTTPConnection") as http:

@@ -18,6 +18,33 @@ except ImportError:
 
 @unittest.skipIf(QApplication is None, "Qt dependency not installed")
 class WidgetTests(unittest.TestCase):
+    def test_visible_manual_quota_button_without_background_probe(self):
+        from PySide6.QtWidgets import QPushButton
+        app=QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as work:
+            w=Window(Path(work),auto_refresh=False,demo=True)
+            app.processEvents()
+            try:
+                buttons=[b for b in w.compact.findChildren(QPushButton) if b.text()=="Проверить лимиты"]
+                self.assertTrue(buttons)
+                self.assertEqual(buttons[0].objectName(),"primary")
+                self.assertFalse(hasattr(w,"probe_timer"))
+            finally:
+                w.close()
+
+    def test_explicit_quota_status_and_remaining_columns(self):
+        from quotadeck.ui import model_status, quantity_text
+        import time
+        row=ModelRow("Groq","openai/gpt-oss-20b",provider_id="groq")
+        unsupported=ModelRow("Agnes","agnes",provider_id="agnes")
+        snap=Snapshot("fcc","ok","fixture",models=(row,unsupported))
+        self.assertEqual(model_status(snap,row,RU),"Готов к проверке")
+        self.assertEqual(model_status(snap,unsupported,RU),"Провайдер не сообщает")
+        m=Metric("RPD","groq/openai/gpt-oss-20b","requests",1,100,99,kind="quota",valid_until=time.time()-1,observed_at=time.time()-61)
+        aged=Snapshot("fcc","ok","fixture",models=(row,),metrics=(m,))
+        self.assertEqual(model_status(aged,row,RU),"Замер устарел")
+        self.assertIn("было 99 / 100",quantity_text(m,RU))
+
     def test_observation_refreshes_open_model_table(self):
         import time
         from quotadeck.telemetry import save_observation
