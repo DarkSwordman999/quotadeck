@@ -156,5 +156,8 @@ class Cache:
     def update(self, results):
         for key, value in results.items():
             if value.status == "ok":
+                if key=="fcc":
+                    from .providers import retain_fcc_catalog
+                    value=retain_fcc_catalog(value,self.rows.get(key))
                 self.rows[key] = value
         atomic_json(self.path, {k: v.to_dict() for k, v in self.rows.items()})

@@ -44,6 +44,7 @@ from .storage import Settings, Cache, Vault, data_dir, atomic_json, read_json
 from .service import collect_all
 from .telemetry import merge_observations
 from .fcc_launch import start_observed_fcc
+from .providers import retain_fcc_catalog
 from .claude_hook import install_hook, uninstall_hook
 
 STYLESHEET = """
@@ -1034,11 +1035,16 @@ class SettingsDialog(QDialog):
     def _observe_fcc(self):
         try:
             self._observer_process = start_observed_fcc(self.port.value())
+            QTimer.singleShot(8000,self._check_fcc_started)
             if self.parent() and hasattr(self.parent(),"refresh_now"):
-                QTimer.singleShot(4000,self.parent().refresh_now)
+                QTimer.singleShot(8000,self.parent().refresh_now)
             QMessageBox.information(self,"FCC","FCC запускается штатно. Следующие обычные запросы могут дать реальные остатки. Лимиты не суммируются; общий пул может быть совместным." if is_ru(self.text) else "FCC is starting normally. Subsequent requests may expose real rate-limit windows. Pools can be shared.")
         except (OSError,ValueError,RuntimeError) as error:
             QMessageBox.warning(self,"FCC",str(error)[:200])
+
+    def _check_fcc_started(self):
+        if self._observer_process.poll() is not None:
+            QMessageBox.warning(self,"FCC","FCC не запустился. Проверьте конфигурацию FCC; квоты не могут быть получены." if is_ru(self.text) else "FCC failed to start. Check the FCC configuration; quotas cannot be collected.")
 
     def _install(self):
         try:
@@ -1393,6 +1399,8 @@ class Window(QMainWindow):
     def _observed(self, key, snapshot):
         if snapshot.status != "ok" and key in self.cache.rows:
             snapshot = self.cache.rows[key].as_stale(snapshot.note)
+        if key=='fcc' and snapshot.status=='ok':
+            snapshot=retain_fcc_catalog(snapshot,self.cache.rows.get(key))
         self.snapshots[key] = snapshot
         if key == 'fcc':
             self._fcc_base = snapshot

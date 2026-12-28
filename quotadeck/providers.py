@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import json
@@ -77,6 +78,28 @@ def parse_fcc(data):
         note=f"Selected route: {active}. Provider-specific quotas are not exposed by FCC.",
         active_model=active,
     )
+
+
+def retain_fcc_catalog(current, previous):
+    """Cold-start providers can retain known identifiers, never old live quotas."""
+    if current.provider!="fcc" or current.status!="ok" or previous is None:
+        return current
+    missing={row.provider_id:row.provider for row in current.models
+             if row.status=="configured" and row.provider_id}
+    if not missing:
+        return current
+    recovered=[]
+    for row in previous.models:
+        if row.provider_id not in missing or row.status not in ("catalog","active"):
+            continue
+        recovered.append(ModelRow(missing[row.provider_id],row.model,"catalog",
+                                  "Cached catalogue identifier; not confirmed in current FCC session",row.provider_id))
+    if not recovered:
+        return current
+    recovered_ids={row.provider_id for row in recovered}
+    rows=tuple(row for row in current.models if not (row.status=="configured" and row.provider_id in recovered_ids))
+    return replace(current,models=rows+tuple(recovered),
+                   note=current.note+" · Some model names are from cached catalogue; no quota inferred.")
 
 
 def collect_fcc(port=8082):

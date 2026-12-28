@@ -1,6 +1,7 @@
 """Run FCC normally with an opt-in, provider-scoped numeric header observer."""
 import asyncio
 import importlib
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -8,7 +9,15 @@ import time
 
 # Executed by the existing FCC interpreter, without installing anything into it.
 if __package__ in (None, ""):
-    sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+    # Script directory contains quotadeck/http.py: it must never shadow
+    # stdlib http or other FCC dependencies. Load only our package explicitly.
+    package_dir=Path(__file__).resolve().parent
+    sys.path[:]=[entry for entry in sys.path if Path(entry or ".").resolve()!=package_dir]
+    spec=importlib.util.spec_from_file_location("quotadeck",package_dir/"__init__.py",
+                                               submodule_search_locations=[str(package_dir)])
+    package=importlib.util.module_from_spec(spec)
+    sys.modules["quotadeck"]=package
+    spec.loader.exec_module(package)
 
 from quotadeck.storage import data_dir
 from quotadeck.telemetry import HOSTS, MODEL, save_observation
@@ -62,6 +71,9 @@ def main():
         patched+=1
     if not patched:
         raise SystemExit("FCC HTTP transport is not supported")
+    if "--check" in sys.argv:
+        print("FCC observer transport check: OK")
+        return
     from free_claude_code.cli.entrypoints import serve
     serve(["--auto-started"])
 

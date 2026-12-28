@@ -1,6 +1,8 @@
 import asyncio
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import time
 from types import SimpleNamespace
 import unittest
@@ -22,6 +24,26 @@ class ObserverTests(unittest.TestCase):
         self.now=time.time()
         self.row=ModelRow("Groq","llama-3.1-8b-instant",provider_id="groq")
         self.base=Snapshot("fcc","ok","local",models=(self.row,))
+
+    def test_script_does_not_shadow_stdlib_http(self):
+        script=Path(__file__).resolve().parents[1]/"quotadeck"/"fcc_observer.py"
+        code=("import sys, runpy; from pathlib import Path; "
+              "script=Path(sys.argv[1]); sys.path.insert(0,str(script.parent)); "
+              "runpy.run_path(str(script),run_name='observer_test'); import http.client; "
+              "assert hasattr(http.client,'HTTPConnection')")
+        result=subprocess.run([sys.executable,"-c",code,str(script)],capture_output=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr.decode(errors="replace"))
+
+    def test_fcc_cold_start_retains_catalog_not_quotas(self):
+        from quotadeck.providers import retain_fcc_catalog
+        cold=Snapshot("fcc","ok","local",models=(ModelRow("Groq","Catalog unavailable","configured",provider_id="groq"),))
+        previous=Snapshot("fcc","ok","old",models=(self.row,ModelRow("Removed","other",provider_id="removed")),
+                          metrics=parse_rate_headers("groq",self.row.model,HEADERS,self.now))
+        current=retain_fcc_catalog(cold,previous)
+        self.assertEqual(len(current.models),1)
+        self.assertEqual(current.models[0].model,self.row.model)
+        self.assertIn("Cached",current.models[0].note)
+        self.assertFalse(current.metrics)
 
     def test_exact_counts_reset_and_scope(self):
         metrics=parse_rate_headers("groq",self.row.model,HEADERS,self.now)
