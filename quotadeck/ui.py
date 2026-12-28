@@ -45,6 +45,7 @@ from .service import collect_all
 from .telemetry import merge_observations
 from .fcc_launch import start_observed_fcc
 from .providers import retain_fcc_catalog
+from .probe import eligible_scopes, schedule_next, run_probe, observer_live
 from .claude_hook import install_hook, uninstall_hook
 
 STYLESHEET = """
@@ -352,7 +353,9 @@ class AvailabilityDialog(QDialog):
                     label=name if scope in ("account","codex","key") else name+" · "+scope
                     for m in metrics:
                         current=snap.status=="ok" and not snap.stale and not m.expired()
-                        if not current or m.remaining is None:value="—"
+                        if not current and m.observed_at is not None and m.remaining is not None:
+                            value=("Было " if ru else "Was ")+human(m.remaining,m.unit)+" / "+human(m.limit,m.unit)+" "+m.unit
+                        elif not current or m.remaining is None:value="—"
                         elif m.unit=="%":value=human(m.remaining,"%")
                         else:
                             value=human(m.remaining,m.unit)+" / "+human(m.limit,m.unit)+" "+m.unit
@@ -360,7 +363,7 @@ class AvailabilityDialog(QDialog):
                         status=quota_state_label(state,c.text)
                         if state=="exhausted" and current and m.remaining is not None and m.remaining>0:
                             status="Другое окно исчерпано" if ru else "Another window exhausted"
-                        if not current:status="Кеш / истекло" if ru else "Cached / expired"
+                        if not current:status=(("Замер " if ru else "Observed ")+clock_text(m.observed_at)) if m.observed_at is not None else ("Кеш / истекло" if ru else "Cached / expired")
                         rows[state].append((label,title_for(m,c.text),value,status,clock_text(m.reset_at)))
                 if key=="fcc":
                     count=sum(quota_state(snap,model_quota(snap,r))=="unknown" for r in fcc_rows(snap))
@@ -461,8 +464,8 @@ class ModelDialog(QDialog):
         for i,row in enumerate(self.rows):
             metrics=model_quota(snapshot,row)
             # Multiple windows cannot be combined into a single token balance.
-            percent=" · ".join(f"{title_for(m,text)}: {metric_value(m,text)}" for m in metrics) if metrics else "—"
-            tokens=" · ".join(token_amount(m,text) for m in metrics if m.unit.lower()=="tokens") or "— / —"
+            percent=" · ".join(f"{title_for(m,text)}: {metric_value(m,text,snapshot.stale)}" for m in metrics) if metrics else "—"
+            tokens=" · ".join(token_amount(m,text,snapshot.stale) for m in metrics if m.unit.lower()=="tokens") or "— / —"
             status={"active":"Текущий маршрут","catalog":"В каталоге","configured":"Каталог не получен"}.get(row.status,row.status) if ru else row.status
             state=quota_state(snapshot,metrics)
             model=("Каталог не получен" if ru else "No catalog") if row.status=="configured" else row.model
@@ -583,8 +586,9 @@ class FCCPicker(QWidget):
             if item.widget():item.widget().deleteLater()
         metrics=model_quota(self.snapshot,row) if row else []
         if not metrics and self.compact:
-            self.quota_layout.addWidget(muted(("Квота не опубликована · токены — / —" if ru else
-                                              "Quota not reported · tokens — / —")))
+            supported=row is not None and row.provider_id in {"groq","sambanova","mistral"}
+            reason=("Ожидается ответ провайдера с лимитами" if ru else "Awaiting provider rate-limit headers") if supported else ("Провайдер не сообщил остаток" if ru else "Provider has not reported remaining quota")
+            self.quota_layout.addWidget(muted(reason+(" · токены — / —" if ru else " · tokens — / —")))
         else:
             if not metrics:
                 metrics=[Metric("Квота модели" if ru else "Model quota")]
@@ -593,6 +597,18 @@ class FCCPicker(QWidget):
                 self.quota_layout.addWidget(muted("По последнему запросу · возможен общий пул" if ru else "Last request · possible shared pool"))
             if not any(m.unit.lower()=="tokens" for m in metrics) and self.compact:
                 self.quota_layout.addWidget(muted("Токены: — / —" if ru else "Tokens: — / —"))
+
+        candidates=[m for m in self.snapshot.metrics if m.kind=="quota" and m.observed_at is not None]
+        if candidates:
+            latest=max(candidates,key=lambda m:m.observed_at)
+            selected_scope=(row.provider_id+"/"+row.model) if row and row.provider_id else ""
+            if latest.scope!=selected_scope:
+                caption=("Последний замер · " if ru else "Latest measurement · ")+latest.scope
+                self.quota_layout.addWidget(label_text(caption,"miniTitle" if self.compact else "cardTitle"))
+                for item in candidates:
+                    if item.scope==latest.scope:
+                        self.quota_layout.addWidget(metric_widget(item,self.text,self.snapshot.stale,compact=self.compact))
+                self.quota_layout.addWidget(muted("Относится к фактическому маршруту запроса; пул может быть общим." if ru else "Actual upstream route; pool may be shared."))
 
     def provider_selected(self,index):
         provider=self.provider.itemData(index) or ""
@@ -646,20 +662,24 @@ def source_model(snapshot, text):
     return "Модель не сообщена" if is_ru(text) else "Model not reported"
 
 
-def token_amount(metric, text):
+def token_amount(metric, text, stale=False):
     """Only show a denominator when the provider supplies an actual token count."""
-    if metric.expired():
+    historical=metric.observed_at is not None and (stale or metric.expired())
+    if metric.expired() and not historical:
         return "— / —"
     if metric.unit.lower() != "tokens":
         return "— / —"
     if metric.kind in ("quota","context"):
-        return f"{human(metric.remaining,'tokens')} / {human(metric.limit,'tokens')}"
+        prefix=("было " if is_ru(text) else "was ") if historical else ""
+        return prefix+f"{human(metric.remaining,'tokens')} / {human(metric.limit,'tokens')}"
     if metric.kind == "usage":
         return f"{human(metric.used,'tokens')} / —"
     return "— / —"
 
 
-def metric_value(metric, text):
+def metric_value(metric, text, stale=False):
+    if metric.observed_at is not None and (stale or metric.expired()):
+        return ("было " if is_ru(text) else "was ")+human(metric.remaining_percent,"%")
     if metric.expired():
         return "—"
     if metric.kind in ("quota","context"):
@@ -677,11 +697,12 @@ def progress(metric, stale=False):
     """An empty neutral track is unknown, never 0% or an indeterminate animation."""
     bar=QProgressBar()
     bar.setRange(0,1000)
-    percent=metric.remaining_percent if not metric.expired() else None
+    historical=metric.observed_at is not None and (stale or metric.expired())
+    percent=metric.remaining_percent if not metric.expired() or historical else None
     bar.setValue(round(percent*10) if percent is not None else 0)
     bar.setTextVisible(False)
-    bar.setProperty("quotaKnown",percent is not None)
-    if stale:
+    bar.setProperty("quotaKnown",percent is not None and not historical)
+    if stale or historical:
         bar.setStyleSheet("QProgressBar::chunk{background:#77777f;border-radius:3px;}")
     if percent is None:
         bar.setToolTip("Unknown / Нет данных")
@@ -703,14 +724,16 @@ def metric_widget(metric: Metric,text,stale=False,compact=False):
     if metric.kind=="context":
         name += " · " + ("не квота" if ru else "not quota")
     line.addWidget(label_text(name),1)
-    number=label_text(metric_value(metric,text),"miniValue" if compact else "value")
+    number=label_text(metric_value(metric,text,stale),"miniValue" if compact else "value")
+    if metric.observed_at is not None and (stale or metric.expired()):
+        number.setStyleSheet("color:#a7a7ad;")
     number.setAlignment(Qt.AlignRight)
     line.addWidget(number)
     layout.addLayout(line)
     if metric.kind in ("quota","context","unknown") or compact:
         layout.addWidget(progress(metric,stale))
     if metric.unit.lower()=="tokens" or (not compact and metric.kind in ("quota","context","unknown")):
-        count=token_amount(metric,text)
+        count=token_amount(metric,text,stale)
         if metric.unit.lower()=="tokens":
             desc=("Токены: " if ru else "Tokens: ")+count
             if metric.kind == "usage":
@@ -720,6 +743,15 @@ def metric_widget(metric: Metric,text,stale=False,compact=False):
         else:
             desc=("Токены: — / —" if ru else "Tokens: — / —")
         layout.addWidget(muted(desc))
+    if metric.kind=="quota" and metric.unit=="requests" and compact:
+        historical=metric.observed_at is not None and (stale or metric.expired())
+        if not metric.expired() or historical:
+            count=f"{human(metric.remaining,metric.unit)} / {human(metric.limit,metric.unit)}"
+            layout.addWidget(muted(("Запросы: " if ru else "Requests: ")+(("было " if ru else "was ") if historical else "")+count))
+    if metric.observed_at is not None:
+        layout.addWidget(muted(("Замер " if ru else "Observed ")+clock_text(metric.observed_at)
+                               +(" · устарел" if ru else " · expired") if stale or metric.expired()
+                               else ("Замер " if ru else "Observed ")+clock_text(metric.observed_at)))
     if not compact:
         if metric.expired():
             layout.addWidget(muted(text["expired"]))
@@ -1027,6 +1059,13 @@ class SettingsDialog(QDialog):
         observe.clicked.connect(self._observe_fcc)
         layout.addWidget(observe)
         layout.addWidget(muted("Groq · SambaNova · Mistral: реальные заголовки обычных запросов, если провайдер их публикует. Срок актуальности до 60 секунд." if is_ru(text) else "Groq · SambaNova · Mistral: actual headers on normal traffic, when provided; freshness up to 60 seconds."))
+        self.probe_provider=QComboBox()
+        self.probe_provider.addItem("Не расходовать квоту (по умолчанию)" if is_ru(text) else "No test requests (default)","")
+        for provider in ("groq","mistral","sambanova"):
+            self.probe_provider.addItem(provider,provider)
+        self.probe_provider.setCurrentIndex(max(0,self.probe_provider.findData(settings.fcc_auto_probe_provider)))
+        form.addRow("Автопроверка FCC" if is_ru(text) else "FCC automatic tests",self.probe_provider)
+        layout.addWidget(muted("Опционально: не более 6 коротких запросов в сутки через выбранного провайдера, по одному каждые 20 минут. Может расходовать платную квоту. Обычный пассивный сбор работает и без этого." if is_ru(text) else "Optional: up to 6 short requests per UTC day, one every 20 minutes, for the selected provider. May incur charges. Passive observation needs no tests."))
         save = QPushButton(text["apply"])
         save.setObjectName("primary")
         save.clicked.connect(self._save)
@@ -1063,6 +1102,11 @@ class SettingsDialog(QDialog):
             )
 
     def _save(self):
+        chosen=self.probe_provider.currentData()
+        if chosen and chosen!=self.settings.fcc_auto_probe_provider:
+            confirmed=QMessageBox.question(self,"FCC",("Разрешить автоматически отправлять до 6 коротких запросов в сутки провайдеру "+chosen+"? Это расходует квоту и может стоить денег. Маршрут FCC не меняется.") if is_ru(self.text) else ("Allow up to 6 automatic test requests daily via "+chosen+"? They consume quota and may cost money. FCC route is not changed."))
+            if confirmed != QMessageBox.StandardButton.Yes:
+                return
         vault = Vault()
         try:
             for name, key in self.keys.items():
@@ -1079,6 +1123,7 @@ class SettingsDialog(QDialog):
                 "Credentials could not be stored securely; no plaintext fallback.",
             )
             return
+        self.settings.fcc_auto_probe_provider=chosen
         self.settings.refresh_seconds = self.interval.value()
         self.settings.fcc_port = self.port.value()
         self.settings.language = self.lang.currentText()
@@ -1113,6 +1158,19 @@ class Worker(QRunnable):
         except Exception:
             r = {}
         self.signals.finished.emit(r)
+
+
+class ProbeWorker(QRunnable):
+    def __init__(self,root,port,scopes):
+        super().__init__()
+        self.root=root;self.port=port;self.scopes=scopes
+    def run(self):
+        try:
+            scope=schedule_next(self.root,self.scopes)
+            if scope:
+                run_probe(self.port,scope)
+        except (OSError,ValueError,RuntimeError,TimeoutError):
+            logging.warning("fcc_probe_attempt_failed")
 
 
 class Window(QMainWindow):
@@ -1224,6 +1282,9 @@ class Window(QMainWindow):
         self.observer_timer = QTimer(self)
         self.observer_timer.setInterval(3000)
         self.observer_timer.timeout.connect(self.sync_observer)
+        self.probe_timer=QTimer(self)
+        self.probe_timer.setInterval(60000)
+        self.probe_timer.timeout.connect(self.auto_probe)
         self.resized = QTimer(self)
         self.resized.setSingleShot(True)
         self.resized.timeout.connect(self.reflow)
@@ -1254,6 +1315,7 @@ class Window(QMainWindow):
         if auto_refresh:
             self.timer.start()
             self.observer_timer.start()
+            self.probe_timer.start()
             QTimer.singleShot(100, self.refresh_now)
 
     @property
@@ -1388,6 +1450,7 @@ class Window(QMainWindow):
         self.closing=True
         self.timer.stop()
         self.observer_timer.stop()
+        self.probe_timer.stop()
         self.compact.save_layout()
         self.compact.hide()
         if self.availability_dialog:self.availability_dialog.close()
@@ -1406,6 +1469,14 @@ class Window(QMainWindow):
             self._fcc_base = snapshot
             self._telemetry_signature = None
             self.sync_observer(redraw=False)
+
+    def auto_probe(self):
+        provider=self.settings.fcc_auto_probe_provider
+        if self.demo or not provider or not self.settings.enabled.get("fcc") or not observer_live(self.root):
+            return
+        scopes=eligible_scopes(self._fcc_base,provider)
+        if scopes:
+            QThreadPool.globalInstance().start(ProbeWorker(self.root,self.settings.fcc_port,scopes))
 
     def sync_observer(self, redraw=True):
         if self.demo or self._fcc_base is None or not self.settings.enabled.get('fcc'):
@@ -1460,6 +1531,7 @@ class Window(QMainWindow):
             self.update_text()
             self.redraw()
             self.refresh_now()
+            self.auto_probe()
 
     def closeEvent(self,event):
         if not self.closing and hasattr(self,"compact") and self.compact.isVisible():

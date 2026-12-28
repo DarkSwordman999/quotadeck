@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import time
+import threading
 
 # Executed by the existing FCC interpreter, without installing anything into it.
 if __package__ in (None, ""):
@@ -19,7 +20,7 @@ if __package__ in (None, ""):
     sys.modules["quotadeck"]=package
     spec.loader.exec_module(package)
 
-from quotadeck.storage import data_dir
+from quotadeck.storage import data_dir, atomic_json
 from quotadeck.telemetry import HOSTS, MODEL, save_observation
 
 
@@ -75,7 +76,20 @@ def main():
         print("FCC observer transport check: OK")
         return
     from free_claude_code.cli.entrypoints import serve
-    serve(["--auto-started"])
+    stop=threading.Event()
+    def heartbeat():
+        while not stop.is_set():
+            try: atomic_json(root/"fcc-observer-heartbeat.json",{"time":time.time()})
+            except OSError: pass
+            stop.wait(15)
+    worker=threading.Thread(target=heartbeat,daemon=True,name="quotadeck-heartbeat")
+    worker.start()
+    try:
+        serve(["--auto-started"])
+    finally:
+        stop.set()
+        worker.join(timeout=2)
+
 
 
 if __name__=="__main__":

@@ -55,7 +55,7 @@ def parse_rate_headers(provider, model, headers, observed_at):
         note=f"Observed upstream header at {stamp}; provider pool may be shared; not a subscription balance."
         metrics.append(Metric(title, f"{provider}/{model}", unit, limit-remaining, limit, remaining,
                               int(observed_at+reset) if reset is not None else None,
-                              "quota", note, observed_at+TTL))
+                              "quota", note, observed_at+TTL, observed_at))
     # Mistral aliases can occur together. Prefer the first reported window.
     return tuple({m.title:m for m in reversed(metrics)}.values())
 

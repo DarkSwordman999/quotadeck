@@ -49,6 +49,7 @@ class Metric:
     kind: str = "unknown"
     note: str = ""
     valid_until: float | None = None
+    observed_at: float | None = None
 
     def __post_init__(self):
         if self.kind not in {

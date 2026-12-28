@@ -51,6 +51,7 @@ class Settings:
     language: str = "ru"
     fcc_display_provider: str = ""
     fcc_display_model: str = ""
+    fcc_auto_probe_provider: str = ""
     enabled: dict = field(
         default_factory=lambda: {
             "codex": True,
@@ -88,6 +89,8 @@ class Settings:
             for name in ("fcc_display_provider","fcc_display_model"):
                 if isinstance(d.get(name),str):
                     setattr(default,name,d[name][:300])
+            if d.get("fcc_auto_probe_provider") in ("","groq","mistral","sambanova"):
+                default.fcc_auto_probe_provider=d["fcc_auto_probe_provider"]
             for key in default.enabled:
                 if isinstance(d.get("enabled", {}), dict) and isinstance(
                     d["enabled"].get(key), bool
