@@ -9,8 +9,8 @@ import unittest
 
 try:
     from PySide6.QtWidgets import QApplication
-    from quotadeck.ui import Window, STYLESHEET, token_amount, progress, RU
-    from quotadeck.model import Metric
+    from quotadeck.ui import Window, STYLESHEET, token_amount, progress, RU, FCCPicker, ModelDialog, model_quota
+    from quotadeck.model import Metric, ModelRow, Snapshot
     from PySide6.QtCore import Qt
 except ImportError:
     QApplication = None
@@ -68,4 +68,49 @@ class WidgetTests(unittest.TestCase):
             self.assertEqual(unknown.value(),0)
             self.assertTrue(progress(known).property("quotaKnown"))
             w.compact.hide()
+            w.close()
+
+
+    def test_fcc_catalog_selection_and_unknown_quota(self):
+        app=QApplication.instance() or QApplication([])
+        app.setStyleSheet(STYLESHEET)
+        with tempfile.TemporaryDirectory() as work:
+            w=Window(Path(work),auto_refresh=False,demo=True)
+            snap=Snapshot("fcc","ok","test",models=(
+                ModelRow("Provider A","model-1","active",provider_id="a"),
+                ModelRow("Provider A","model-2","catalog",provider_id="a"),
+                ModelRow("Provider B","model-3","catalog",provider_id="b"),
+            ),metrics=(
+                Metric.percent("Shared", "account", 20),
+                Metric("Reported",scope="a/model-2",unit="tokens",used=20,
+                       limit=100,remaining=80,kind="quota"),
+            ),active_model="a/model-1")
+            w.snapshots["fcc"]=snap
+            w.redraw()
+            picker=next(card.fcc_picker for card in w.cards if hasattr(card,"fcc_picker"))
+            self.assertEqual(picker.provider.count(),3)
+            self.assertEqual(picker.selected_row().model,"model-1")
+            self.assertEqual(model_quota(snap,picker.selected_row()),[])
+            picker.provider_selected(picker.provider.findData("a"))
+            picker.model_selected(picker.model.findData("model-2"))
+            self.assertEqual(picker.selected_row().model,"model-2")
+            self.assertEqual(model_quota(snap,picker.selected_row())[0].remaining,80)
+            compact=w.compact.findChildren(FCCPicker)[-1]
+            self.assertEqual(compact.selected_row().model,"model-2")
+            self.assertEqual(snap.active_model,"a/model-1")
+            dialog=ModelDialog(w,snap,RU,w)
+            self.assertEqual(dialog.table.rowCount(),3)
+            dialog.provider.setCurrentIndex(dialog.provider.findData("b"))
+            self.assertEqual(sum(not dialog.table.isRowHidden(i) for i in range(3)),1)
+            dialog.table.selectRow(2)
+            dialog.choose()
+            self.assertEqual(w.settings.fcc_display_model,"model-3")
+            self.assertEqual(picker.selected_row().model,"model-3")
+            self.assertEqual(model_quota(snap,picker.selected_row()),[])
+            w.redraw()
+            picker=next(card.fcc_picker for card in w.cards if hasattr(card,"fcc_picker"))
+            self.assertEqual(picker.selected_row().model,"model-3")
+            picker.provider_selected(0)
+            self.assertEqual(w.settings.fcc_display_provider,"")
+            self.assertEqual(picker.selected_row().model,"model-1")
             w.close()

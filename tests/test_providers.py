@@ -117,6 +117,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(result.models[0].status, "active")
         self.assertEqual(len(result.models), 2)
         self.assertEqual(result.active_model,"a/model-x")
+        self.assertEqual(result.models[0].provider_id,"a")
 
     def test_openrouter_units(self):
         result = parse_openrouter(

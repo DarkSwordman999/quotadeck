@@ -103,6 +103,7 @@ class ModelRow:
     model: str
     status: str = "catalog"
     note: str = "Quota not exposed"
+    provider_id: str = ""
 
 
 @dataclass(frozen=True)

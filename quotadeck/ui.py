@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSystemTrayIcon,
     QMenu,
+    QCompleter,
     QTabWidget,
     QSizeGrip,
 )
@@ -173,48 +174,199 @@ def muted(text):
     return item
 
 
+def model_key(row):
+    # Display names are kept for compatibility with the earlier cached catalog;
+    # provider IDs are available on fresh FCC data and used to disambiguate.
+    return (row.provider_id or row.provider, row.model)
+
+
+def fcc_rows(snapshot):
+    rows=[r for r in snapshot.models if r.status in ("active","catalog")]
+    return sorted(rows,key=lambda r:(r.provider.casefold(),r.model.casefold()))
+
+
+def model_quota(snapshot,row):
+    """Match only explicitly model-scoped telemetry. Never reuse account quota."""
+    scope=(row.provider_id+"/"+row.model) if row.provider_id else None
+    if not scope:
+        return []
+    return [m for m in snapshot.metrics if m.kind=="quota" and m.scope==scope]
+
+
 class ModelDialog(QDialog):
-    def __init__(self, parent, snapshot, text):
+    def __init__(self,parent,snapshot,text,controller=None):
         super().__init__(parent)
-        self.setWindowTitle("QuotaDeck — " + snapshot.provider)
-        self.resize(690, 460)
-        layout = QVBoxLayout(self)
-        heading = QLabel(f"{text['models']} · {len(snapshot.models)}")
-        heading.setObjectName("cardTitle")
-        layout.addWidget(heading)
+        self.snapshot=snapshot
+        self.controller=controller
+        self.rows=fcc_rows(snapshot) if snapshot.provider=="fcc" else list(snapshot.models)
+        ru=is_ru(text)
+        self.setWindowTitle("QuotaDeck — "+("Модели FCC" if ru and snapshot.provider=="fcc" else snapshot.provider))
+        self.resize(820,520)
+        layout=QVBoxLayout(self)
+        layout.addWidget(label_text(f"{text['models']} · {len(self.rows)}","cardTitle"))
         layout.addWidget(muted(snapshot.note))
-        search = QLineEdit()
-        search.setPlaceholderText(text["search"])
-        layout.addWidget(search)
-        table = QTableWidget(len(snapshot.models), 4)
-        table.setHorizontalHeaderLabels(["Provider", "Model", "Status", "Quota"])
-        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        table.setAlternatingRowColors(True)
-        table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.ResizeToContents
-        )
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        table.horizontalHeader().setSectionResizeMode(
-            2, QHeaderView.ResizeMode.ResizeToContents
-        )
-        table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        for i, row in enumerate(snapshot.models):
-            for j, value in enumerate((row.provider, row.model, row.status, row.note)):
-                table.setItem(i, j, QTableWidgetItem(value))
-        layout.addWidget(table)
-        search.textChanged.connect(
-            lambda value: [
-                table.setRowHidden(
-                    i,
-                    value.casefold()
-                    not in " ".join((r.provider, r.model, r.status, r.note)).casefold(),
-                )
-                for i, r in enumerate(snapshot.models)
-            ]
-        )
-        close = QPushButton(text["close"])
-        close.clicked.connect(self.accept)
-        layout.addWidget(close)
+        if snapshot.provider=="fcc":
+            layout.addWidget(muted("Выбор меняет только отображение, не маршрут FCC. — означает: квота не опубликована." if ru else
+                                   "Selection changes display only, not FCC routing. — means quota not reported."))
+        filters=QHBoxLayout()
+        self.provider=QComboBox()
+        self.provider.addItem("Все провайдеры" if ru else "All providers",None)
+        for key,name in sorted({(r.provider_id or r.provider,r.provider) for r in self.rows},key=lambda p:p[1].casefold()):
+            self.provider.addItem(name,key)
+        filters.addWidget(self.provider,1)
+        self.search=QLineEdit();self.search.setPlaceholderText(text["search"])
+        filters.addWidget(self.search,2);layout.addLayout(filters)
+        self.table=QTableWidget(len(self.rows),5)
+        self.table.setHorizontalHeaderLabels(["Провайдер","Модель","Статус","Остаток %","Токены остаток / всего"] if ru else
+                                             ["Provider","Model","Status","Remaining %","Tokens remaining / total"])
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setAlternatingRowColors(True)
+        for i in [0,2,3]:
+            self.table.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(4,QHeaderView.Stretch)
+        for i,row in enumerate(self.rows):
+            metrics=model_quota(snapshot,row)
+            # Multiple windows cannot be combined into a single token balance.
+            percent=" · ".join(f"{title_for(m,text)}: {metric_value(m,text)}" for m in metrics) if metrics else "—"
+            tokens=" · ".join(token_amount(m,text) for m in metrics if m.unit.lower()=="tokens") or "— / —"
+            status={"active":"Текущий маршрут","catalog":"В каталоге","configured":"Настроен"}.get(row.status,row.status) if ru else row.status
+            for j,value in enumerate((row.provider,row.model,status,percent,tokens)):
+                item=QTableWidgetItem(value)
+                if j>=3:item.setToolTip(row.note)
+                self.table.setItem(i,j,item)
+        layout.addWidget(self.table,1)
+        self.provider.currentIndexChanged.connect(self.filter)
+        self.search.textChanged.connect(self.filter)
+        buttons=QHBoxLayout()
+        self.count=muted("");buttons.addWidget(self.count,1)
+        if controller and snapshot.provider=="fcc":
+            select=QPushButton("Показать в виджете" if ru else "Show in widget")
+            select.setObjectName("primary")
+            select.clicked.connect(self.choose)
+            self.table.cellDoubleClicked.connect(lambda *_:self.choose())
+            buttons.addWidget(select)
+        close=QPushButton(text["close"]);close.clicked.connect(self.accept);buttons.addWidget(close)
+        layout.addLayout(buttons)
+        self.filter()
+
+    def filter(self,*_):
+        q=self.search.text().casefold()
+        provider=self.provider.currentData()
+        visible=0
+        for i,row in enumerate(self.rows):
+            hidden=(provider is not None and (row.provider_id or row.provider)!=provider) or q not in " ".join((row.provider,row.model,row.status,row.note)).casefold()
+            self.table.setRowHidden(i,hidden)
+            visible+=not hidden
+        self.count.setText(f"{visible} / {len(self.rows)}")
+
+    def choose(self):
+        i=self.table.currentRow()
+        if self.controller is not None and 0<=i<len(self.rows) and not self.table.isRowHidden(i):
+            self.controller.set_fcc_selection(*model_key(self.rows[i]))
+            self.accept()
+
+
+class FCCPicker(QWidget):
+    """Read-only model selection shared by dashboard and compact widget."""
+    def __init__(self,controller,snapshot,text,compact=False):
+        super().__init__()
+        self.controller=controller
+        self.snapshot=snapshot
+        self.text=text
+        self.rows=fcc_rows(snapshot)
+        ru=is_ru(text)
+        layout=QVBoxLayout(self);layout.setContentsMargins(0,0,0,0);layout.setSpacing(4)
+        head=QHBoxLayout()
+        self.provider=QComboBox();self.provider.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
+        self.provider.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.provider.setMinimumContentsLength(8)
+        self.provider.addItem("Текущий маршрут" if ru else "Current route","")
+        for key,name in sorted({(r.provider_id or r.provider,r.provider) for r in self.rows},key=lambda p:p[1].casefold()):
+            self.provider.addItem(name,key)
+        head.addWidget(self.provider,1)
+        all_button=QPushButton(f"{'Все' if ru else 'All'} · {len(self.rows)}")
+        all_button.setToolTip("Полный список моделей / Full model list")
+        all_button.clicked.connect(lambda:ModelDialog(self,snapshot,text,controller).exec())
+        head.addWidget(all_button);layout.addLayout(head)
+        self.model=QComboBox();self.model.setEditable(True)
+        self.model.setInsertPolicy(QComboBox.NoInsert)
+        self.model.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
+        self.model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.model.setMinimumContentsLength(8)
+        completer=self.model.completer()
+        completer.setCompletionMode(QCompleter.PopupCompletion)
+        completer.setFilterMode(Qt.MatchContains)
+        completer.setCaseSensitivity(Qt.CaseInsensitive)
+        layout.addWidget(self.model)
+        self.detail=muted("");layout.addWidget(self.detail)
+        self.quota_root=QWidget();self.quota_layout=QVBoxLayout(self.quota_root)
+        self.quota_layout.setContentsMargins(0,0,0,0);self.quota_layout.setSpacing(3)
+        layout.addWidget(self.quota_root)
+        self.compact=compact
+        self.provider.activated.connect(self.provider_selected)
+        self.model.activated.connect(self.model_selected)
+        controller.fcc_selection_changed.connect(self.sync)
+        self.sync()
+
+    def selected_row(self):
+        pair=(self.controller.settings.fcc_display_provider,self.controller.settings.fcc_display_model)
+        if pair[0]:
+            return next((r for r in self.rows if model_key(r)==pair or (r.provider,r.model)==pair),None)
+        return next((r for r in self.rows if r.status=="active"),None)
+
+    def sync(self):
+        ru=is_ru(self.text)
+        row=self.selected_row()
+        provider=self.controller.settings.fcc_display_provider
+        # Older cached data use the display name; accept a fresh provider ID when present.
+        if provider and row:provider=model_key(row)[0]
+        self.provider.blockSignals(True);self.model.blockSignals(True)
+        i=self.provider.findData(provider)
+        if provider and i<0:
+            self.provider.addItem(provider+" · "+("кеш" if ru else "cached"),provider);i=self.provider.count()-1
+        self.provider.setCurrentIndex(max(0,i))
+        self.model.clear()
+        if provider:
+            for r in self.rows:
+                if (r.provider_id or r.provider)==provider:
+                    self.model.addItem(r.model,r.model)
+            selected=self.controller.settings.fcc_display_model
+            j=self.model.findData(selected)
+            if selected and j<0:self.model.addItem(selected,selected);j=self.model.count()-1
+            if j>=0:self.model.setCurrentIndex(j)
+            self.model.setEnabled(True);self.model.show()
+        else:
+            self.model.setEnabled(False);self.model.hide()
+        self.provider.blockSignals(False);self.model.blockSignals(False)
+        if row:
+            caption=("Выбранная модель" if ru else "Viewed model") if provider else ("Текущий маршрут" if ru else "Current route")
+            self.detail.setText(f"{caption}: {row.provider} / {row.model}")
+        elif provider:
+            self.detail.setText(("Модель не найдена в текущем каталоге" if ru else "Model missing from current catalog"))
+        else:self.detail.setText(source_model(self.snapshot,self.text))
+        while self.quota_layout.count():
+            item=self.quota_layout.takeAt(0)
+            if item.widget():item.widget().deleteLater()
+        metrics=model_quota(self.snapshot,row) if row else []
+        if not metrics:
+            metrics=[Metric("Квота модели" if ru else "Model quota")]
+        for m in metrics:self.quota_layout.addWidget(metric_widget(m,self.text,self.snapshot.stale,compact=self.compact))
+        if not any(m.unit.lower()=="tokens" for m in metrics) and self.compact:
+            self.quota_layout.addWidget(muted("Токены: — / —" if ru else "Tokens: — / —"))
+
+    def provider_selected(self,index):
+        provider=self.provider.itemData(index) or ""
+        if not provider:self.controller.set_fcc_selection("","");return
+        row=next((r for r in self.rows if (r.provider_id or r.provider)==provider),None)
+        if row:self.controller.set_fcc_selection(*model_key(row))
+
+    def model_selected(self,index):
+        model=self.model.itemData(index)
+        provider=self.provider.currentData()
+        if provider and model:self.controller.set_fcc_selection(provider,model)
 
 
 def label_text(value, name=None):
@@ -361,7 +513,7 @@ def status_label(snapshot,text):
 
 
 class Card(QFrame):
-    def __init__(self,parent,key,snapshot,name,text):
+    def __init__(self,parent,key,snapshot,name,text,controller=None):
         super().__init__(parent)
         self.setObjectName("card")
         self.setMinimumWidth(225)
@@ -378,6 +530,9 @@ class Card(QFrame):
         layout.addLayout(head)
         layout.addWidget(muted(source_model(snapshot,text)+(f" · {snapshot.plan}" if snapshot.plan else "")))
         layout.addWidget(muted(snapshot.note))
+        if key=="fcc" and controller:
+            self.fcc_picker=FCCPicker(controller,snapshot,text)
+            layout.addWidget(self.fcc_picker)
         for metric in snapshot.metrics:
             divider=QFrame();divider.setObjectName("divider");divider.setFixedHeight(1)
             layout.addWidget(divider)
@@ -388,7 +543,7 @@ class Card(QFrame):
         footer.addWidget(muted(f"{text['live_note']}: {clock_text(snapshot.observed_at)} · {snapshot.source}"),1)
         if snapshot.models:
             button=QPushButton(f"{text['models']} · {len(snapshot.models)}")
-            button.clicked.connect(lambda:ModelDialog(self,snapshot,text).exec())
+            button.clicked.connect(lambda:ModelDialog(self,snapshot,text,controller).exec())
             footer.addWidget(button)
         layout.addLayout(footer)
 
@@ -523,6 +678,10 @@ class CompactWidget(QWidget):
             if snap.stale or snap.status!="ok":
                 title.addWidget(label_text(status_label(snap,text),"pill"))
             gl.addLayout(title)
+            if key=="fcc":
+                gl.addWidget(FCCPicker(c,snap,text,compact=True))
+                self.rows.addWidget(group)
+                continue
             gl.addWidget(muted(source_model(snap,text)))
             candidates=[m for m in snap.metrics if m.kind in ("quota","context")]
             if not candidates:
@@ -682,6 +841,7 @@ class Worker(QRunnable):
 
 
 class Window(QMainWindow):
+    fcc_selection_changed=Signal()
     def __init__(self, root=None, auto_refresh=True, demo=False):
         super().__init__()
         self.root = data_dir() if root is None else root
@@ -851,7 +1011,7 @@ class Window(QMainWindow):
                 key, unavailable(key, "pending", self.text["wait"])
             )
             self.cards.append(
-                Card(self.gridroot, key, snap, self.settings.names[key], self.text)
+                Card(self.gridroot, key, snap, self.settings.names[key], self.text,self)
             )
         if not self.cards:
             self.cards.append(muted(self.text["empty"]))
@@ -860,6 +1020,15 @@ class Window(QMainWindow):
         self.update_models()
         if hasattr(self,"compact"):
             self.compact.redraw()
+
+    def set_fcc_selection(self,provider,model):
+        if (provider,model)==(self.settings.fcc_display_provider,self.settings.fcc_display_model):return
+        self.settings.fcc_display_provider=provider
+        self.settings.fcc_display_model=model
+        if not self.demo:
+            try:self.settings.save(self.root)
+            except (OSError,ValueError):logging.warning("fcc_display_selection_write_failed")
+        self.fcc_selection_changed.emit()
 
     def update_summary(self):
         enabled=[s for k,s in self.snapshots.items() if self.settings.enabled.get(k)]

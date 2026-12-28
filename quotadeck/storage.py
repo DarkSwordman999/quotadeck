@@ -49,6 +49,8 @@ class Settings:
     fcc_port: int = 8082
     always_on_top: bool = True
     language: str = "ru"
+    fcc_display_provider: str = ""
+    fcc_display_model: str = ""
     enabled: dict = field(
         default_factory=lambda: {
             "codex": True,
@@ -83,6 +85,9 @@ class Settings:
                 default.always_on_top = d["always_on_top"]
             if d.get("language") in {"ru", "en"}:
                 default.language = d["language"]
+            for name in ("fcc_display_provider","fcc_display_model"):
+                if isinstance(d.get(name),str):
+                    setattr(default,name,d[name][:300])
             for key in default.enabled:
                 if isinstance(d.get("enabled", {}), dict) and isinstance(
                     d["enabled"].get(key), bool

@@ -13,9 +13,12 @@ class StorageTests(unittest.TestCase):
             root = Path(work)
             s = Settings()
             s.names["fcc"] = "Local FCC"
+            s.fcc_display_provider="test"
+            s.fcc_display_model="model-1"
             s.save(root)
             loaded = Settings.load(root)
             self.assertEqual(loaded.names["fcc"], "Local FCC")
+            self.assertEqual((loaded.fcc_display_provider,loaded.fcc_display_model),("test","model-1"))
             self.assertNotIn("api_key", str(read_json(root / "settings.json")))
 
     def test_claude_hook_allowlist(self):

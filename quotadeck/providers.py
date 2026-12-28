@@ -55,7 +55,7 @@ def parse_fcc(data):
             )
         )
         if not models:
-            rows.append(ModelRow(name, "Catalog unavailable", "configured"))
+            rows.append(ModelRow(name, "Catalog unavailable", "configured", provider_id=pid))
         for model in models[:1000]:
             if isinstance(model, str):
                 rows.append(
@@ -65,6 +65,7 @@ def parse_fcc(data):
                         "active"
                         if active == pid + "/" + model or active == model
                         else "catalog",
+                        provider_id=pid,
                     )
                 )
     return Snapshot(
@@ -238,7 +239,7 @@ def collect_codex(timeout=16):
                     "clientInfo": {
                         "name": "quotadeck",
                         "title": "QuotaDeck",
-                        "version": "0.2.0",
+                        "version": "0.2.1",
                     },
                     "capabilities": {"experimentalApi": False},
                 },
