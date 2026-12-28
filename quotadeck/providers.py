@@ -239,7 +239,7 @@ def collect_codex(timeout=16):
                     "clientInfo": {
                         "name": "quotadeck",
                         "title": "QuotaDeck",
-                        "version": "0.2.1",
+                        "version": "0.2.2",
                     },
                     "capabilities": {"experimentalApi": False},
                 },

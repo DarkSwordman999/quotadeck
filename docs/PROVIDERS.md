@@ -41,3 +41,7 @@ Unknown totals are rendered as — / —, not zero or unlimited; cached values s
 ## FCC catalog in v0.2.1
 
 The local status API exposes configured providers and cached model IDs. The UI lists every actual cached model, filters by provider and text, allows a saved display-only selection, and follows the selected route by default. Rows representing configured providers without a cached model list are not counted as models. Only explicitly model-scoped quota telemetry could populate the remaining columns; shared account limits never become model quotas. The observed FCC status contract does not publish per-model quota numbers, so those cells remain unknown. Stale cached catalogs are marked.
+
+## Quota availability in 0.2.2
+
+A zero remainder in any current quota window marks its scope as exhausted, even if another window remains positive. All-known-exhausted is shown only when every confirmed window is zero; a strict all-limits-exhausted warning requires no unknown scopes, windows or model quotas. Stale/expired values are unknown, context/usage are not subscription quotas. Model-level availability is computed only from explicitly matching provider/model quota telemetry, never from a shared account window, model catalog or selected route. The FCC catalog can filter remaining, exhausted and unknown models. A reported positive balance is not a request-success guarantee.

@@ -11,7 +11,7 @@ def snapshots():
             "ok",
             "DEMO SAMPLE",
             metrics=(
-                Metric.percent("5h window", "codex", 68, time.time() + 3100),
+                Metric.percent("5h window", "codex", 100, time.time() + 3100),
                 Metric.percent("7d window", "codex", 32, time.time() + 188000),
             ),
             note="ДЕМО · условные значения / sample telemetry",
