@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from .model import Metric, unavailable
+from .availability import quota_state, scoped_model_quotas, summarize
 from .storage import Settings, Cache, Vault, data_dir, atomic_json, read_json
 from .service import collect_all
 from .claude_hook import install_hook, uninstall_hook
@@ -186,11 +187,39 @@ def fcc_rows(snapshot):
 
 
 def model_quota(snapshot,row):
-    """Match only explicitly model-scoped telemetry. Never reuse account quota."""
-    scope=(row.provider_id+"/"+row.model) if row.provider_id else None
-    if not scope:
-        return []
-    return [m for m in snapshot.metrics if m.kind=="quota" and m.scope==scope]
+    return scoped_model_quotas(snapshot,row)
+
+
+def quota_state_label(state,text):
+    if is_ru(text):
+        return {"remaining":"Есть остаток","exhausted":"Исчерпан","unknown":"Неизвестно"}[state]
+    return {"remaining":"Reported remaining","exhausted":"Exhausted","unknown":"Unknown"}[state]
+
+
+def availability_hint(controller,compact=False):
+    a=summarize(controller.snapshots,controller.settings.enabled,controller.settings.names)
+    ru=is_ru(controller.text)
+    lines=[]
+    if a.fully_exhausted:
+        lines.append("Все лимиты исчерпаны" if ru else "All reported limits exhausted")
+    elif a.all_confirmed_exhausted:
+        lines.append("Все подтверждённые лимиты исчерпаны" if ru else "All confirmed quota scopes exhausted")
+    if a.remaining:
+        label="Есть остаток" if ru else "Reported remaining"
+        lines.append(label+": "+", ".join(a.remaining[:3 if compact else 8]))
+    if a.remaining_models:
+        label="Модели с остатком" if ru else "Models with remaining quota"
+        lines.append(label+": "+", ".join(a.remaining_models[:2 if compact else 8]))
+    if a.exhausted and not a.all_confirmed_exhausted:
+        lines.append(("Исчерпано окно: " if ru else "Exhausted window: ")+", ".join(a.exhausted[:3 if compact else 8]))
+        if not a.remaining:
+            lines.append("Нет подтверждённого доступного остатка" if ru else "No confirmed usable quota scope")
+    if not a.remaining and not a.exhausted:
+        lines.append("Нет подтверждённых данных о лимитах" if ru else "No confirmed quota data")
+    if a.unknown or a.unknown_model_count or a.unknown_windows:
+        lines.append((f"Неизвестно: {len(a.unknown)} источн./областей, {a.unknown_model_count} моделей" if ru
+                      else f"Unknown: {len(a.unknown)} sources/scopes, {a.unknown_model_count} models"))
+    return "\n".join(lines),bool(a.exhausted and not a.remaining)
 
 
 class ModelDialog(QDialog):
@@ -214,31 +243,41 @@ class ModelDialog(QDialog):
         for key,name in sorted({(r.provider_id or r.provider,r.provider) for r in self.rows},key=lambda p:p[1].casefold()):
             self.provider.addItem(name,key)
         filters.addWidget(self.provider,1)
+        self.availability=QComboBox()
+        self.availability.addItem("Все лимиты" if ru else "All quotas",None)
+        for state in ("remaining","exhausted","unknown"):
+            self.availability.addItem(quota_state_label(state,text),state)
+        filters.addWidget(self.availability,1)
         self.search=QLineEdit();self.search.setPlaceholderText(text["search"])
         filters.addWidget(self.search,2);layout.addLayout(filters)
-        self.table=QTableWidget(len(self.rows),5)
-        self.table.setHorizontalHeaderLabels(["Провайдер","Модель","Статус","Остаток %","Токены остаток / всего"] if ru else
-                                             ["Provider","Model","Status","Remaining %","Tokens remaining / total"])
+        self.table=QTableWidget(len(self.rows),6)
+        self.table.setHorizontalHeaderLabels(["Провайдер","Модель","Маршрут","Квота","Остаток %","Токены остаток / всего"] if ru else
+                                             ["Provider","Model","Route","Quota status","Remaining %","Tokens remaining / total"])
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         self.table.setAlternatingRowColors(True)
-        for i in [0,2,3]:
+        for i in [0,2,3,4]:
             self.table.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(4,QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(5,QHeaderView.Stretch)
         for i,row in enumerate(self.rows):
             metrics=model_quota(snapshot,row)
             # Multiple windows cannot be combined into a single token balance.
             percent=" · ".join(f"{title_for(m,text)}: {metric_value(m,text)}" for m in metrics) if metrics else "—"
             tokens=" · ".join(token_amount(m,text) for m in metrics if m.unit.lower()=="tokens") or "— / —"
             status={"active":"Текущий маршрут","catalog":"В каталоге","configured":"Настроен"}.get(row.status,row.status) if ru else row.status
-            for j,value in enumerate((row.provider,row.model,status,percent,tokens)):
+            state=quota_state(snapshot,metrics)
+            for j,value in enumerate((row.provider,row.model,status,quota_state_label(state,text),percent,tokens)):
                 item=QTableWidgetItem(value)
                 if j>=3:item.setToolTip(row.note)
+                if state=="exhausted" and j==3:
+                    from PySide6.QtGui import QColor
+                    item.setForeground(QColor("#ff414e"))
                 self.table.setItem(i,j,item)
         layout.addWidget(self.table,1)
         self.provider.currentIndexChanged.connect(self.filter)
+        self.availability.currentIndexChanged.connect(self.filter)
         self.search.textChanged.connect(self.filter)
         buttons=QHBoxLayout()
         self.count=muted("");buttons.addWidget(self.count,1)
@@ -255,9 +294,12 @@ class ModelDialog(QDialog):
     def filter(self,*_):
         q=self.search.text().casefold()
         provider=self.provider.currentData()
+        state=self.availability.currentData()
         visible=0
         for i,row in enumerate(self.rows):
             hidden=(provider is not None and (row.provider_id or row.provider)!=provider) or q not in " ".join((row.provider,row.model,row.status,row.note)).casefold()
+            if state is not None and quota_state(self.snapshot,model_quota(self.snapshot,row))!=state:
+                hidden=True
             self.table.setRowHidden(i,hidden)
             visible+=not hidden
         self.count.setText(f"{visible} / {len(self.rows)}")
@@ -343,7 +385,8 @@ class FCCPicker(QWidget):
         self.provider.blockSignals(False);self.model.blockSignals(False)
         if row:
             caption=("Выбранная модель" if ru else "Viewed model") if provider else ("Текущий маршрут" if ru else "Current route")
-            self.detail.setText(f"{caption}: {row.provider} / {row.model}")
+            state=quota_state(self.snapshot,model_quota(self.snapshot,row))
+            self.detail.setText(f"{caption}: {row.provider} / {row.model} · {quota_state_label(state,self.text)}")
         elif provider:
             self.detail.setText(("Модель не найдена в текущем каталоге" if ru else "Model missing from current catalog"))
         else:self.detail.setText(source_model(self.snapshot,self.text))
@@ -458,6 +501,8 @@ def metric_widget(metric: Metric,text,stale=False,compact=False):
     ru=is_ru(text)
     line=QHBoxLayout()
     name=title_for(metric,text)
+    if metric.kind=="quota" and not stale and not metric.expired() and metric.remaining==0:
+        name+=" · "+("исчерпан" if ru else "exhausted")
     if metric.scope not in ("account","current session","codex") and metric.kind != "catalog":
         name += " · " + metric.scope
     if metric.kind=="context":
@@ -578,6 +623,8 @@ class CompactWidget(QWidget):
         hide=QToolButton();hide.setText("×");hide.setToolTip("Hide / Свернуть")
         hide.clicked.connect(self.hide_widget);head.addWidget(hide)
         layout.addLayout(head)
+        self.quota_hint=muted("")
+        layout.addWidget(self.quota_hint)
         self.scroll=QScrollArea();self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.body=QWidget();self.body.setObjectName("compactBody")
@@ -695,6 +742,9 @@ class CompactWidget(QWidget):
             if len(candidates)>6:gl.addWidget(muted(f"+{len(candidates)-6} · "+("в окне" if ru else "in dashboard")))
             self.rows.addWidget(group)
         self.rows.addStretch()
+        hint,blocked=availability_hint(c,compact=True)
+        self.quota_hint.setText(hint)
+        self.quota_hint.setStyleSheet("color:#ff414e;font-weight:600;" if blocked else "")
         self.title.setText("QUOTADECK · DEMO" if c.demo else "QUOTADECK")
         self.state.setText("DEMO" if c.demo else ("Обновление…" if c.busy and ru else "Refreshing…" if c.busy else
                            "Локально · остаток" if ru else "Local · remaining"))
@@ -905,6 +955,8 @@ class Window(QMainWindow):
             self.stat_values.append(value);self.stat_labels.append(caption)
             stats.addWidget(block,1)
         outer.addLayout(stats)
+        self.quota_hint=muted("")
+        outer.addWidget(self.quota_hint)
         self.tabs=QTabWidget()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -1018,6 +1070,9 @@ class Window(QMainWindow):
         self.reflow()
         self.update_summary()
         self.update_models()
+        hint,blocked=availability_hint(self)
+        self.quota_hint.setText(hint)
+        self.quota_hint.setStyleSheet("color:#ff414e;font-weight:600;" if blocked else "")
         if hasattr(self,"compact"):
             self.compact.redraw()
 
