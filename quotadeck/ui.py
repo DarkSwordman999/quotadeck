@@ -270,7 +270,6 @@ def token_amount(metric, text):
 
 
 def metric_value(metric, text):
-    ru=is_ru(text)
     if metric.expired():
         return "—"
     if metric.kind in ("quota","context"):
