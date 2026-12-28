@@ -38,7 +38,7 @@ def snapshots():
             ),
             models=tuple(
                 ModelRow("Provider A", f"example-model-{i}", "active" if i==0 else "catalog", provider_id="provider-a") for i in range(5)
-            ) + tuple(ModelRow("Provider B",f"sample-model-{i}",provider_id="provider-b") for i in range(2)),
+            ) + tuple(ModelRow("Provider B",f"sample-model-{i}",provider_id="provider-b") for i in range(2)) + (ModelRow("Provider C","Catalog unavailable","configured",provider_id="provider-c"),),
             note="ДЕМО · каталог, остаток квоты неизвестен",
             active_model="provider-a/example-model-0",
         ),
