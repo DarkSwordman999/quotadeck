@@ -1,0 +1,12 @@
+{
+  "title": "QuotaDeck",
+  "category": "desktop",
+  "ru": "Адаптивный Windows-виджет лимитов Codex, Claude Code и Free Claude Code с безопасными локальными интеграциями.",
+  "en": "Resizable Windows widget for Codex, Claude Code and Free Claude Code usage with secure local integrations.",
+  "detailRu": "Проверен на Windows: официальный Codex rate-limit API, локальный FCC, Credential Manager, 14 тестов. Квоты, расходы и контекст разделены; недоступные остатки не выдумываются.",
+  "detailEn": "Verified on Windows: official Codex rate-limit interface, local FCC, Credential Manager and 14 tests. Quotas, spend and context remain distinct; unavailable values aren't invented.",
+  "whyRu": "Установить настоящий виджет, проверить безопасный сбор лимитов и изучить независимые read-only адаптеры.",
+  "whyEn": "Install the desktop widget, inspect safe quota tracking and explore independent read-only provider adapters.",
+  "previewPath": "docs/assets/preview-demo.png",
+  "evidence": "docs/PROVIDERS.md"
+}
