@@ -37,3 +37,7 @@
 The official [Claude Code statusline contract](https://code.claude.com/docs/en/statusline#context-window-fields) distinguishes full context size, current input and auto-compaction percentages. QuotaDeck uses reported context_window_size and total_input_tokens (or the explicit input/cache component counts) when valid. It does not derive raw token counts from a rounded percentage. A context remainder is not a consumer subscription quota. Current response input/cache/output counts are shown as observed usage separately. FCC's selected route is not a measured traffic share or a model-specific quota. Codex percentage windows stay account/provider scoped unless the server supplies another scope.
 
 Unknown totals are rendered as — / —, not zero or unlimited; cached values stay explicitly marked, and expired percent windows become unknown. The full model table and source/reset detail are separate from the compact overlay.
+
+## FCC catalog in v0.2.1
+
+The local status API exposes configured providers and cached model IDs. The UI lists every actual cached model, filters by provider and text, allows a saved display-only selection, and follows the selected route by default. Rows representing configured providers without a cached model list are not counted as models. Only explicitly model-scoped quota telemetry could populate the remaining columns; shared account limits never become model quotas. The observed FCC status contract does not publish per-model quota numbers, so those cells remain unknown. Stale cached catalogs are marked.

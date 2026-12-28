@@ -8,11 +8,11 @@
 
 <img src="docs/assets/preview-widget-demo.png" width="320" alt="Compact desktop overlay, demo data" />
 
-[All-models dashboard](docs/assets/preview-models-demo.png)
+[All-models dashboard](docs/assets/preview-models-demo.png) · [Interactive FCC catalog](docs/assets/preview-fcc-demo.png)
 
 QuotaDeck collects available telemetry into a compact frameless desktop overlay and an independent detailed dashboard: Codex account windows via the documented local app-server, Claude Code subscription windows through its official statusline, Free Claude Code's configured providers and model catalog, optional OpenRouter key-spend information and Claude Console organization token consumption.
 
-**Unknown is not zero or unlimited.** Raw remaining tokens are not inferred from a quota percentage or a plan name. Context window, requests, spend and account rate-limit windows have distinct units and provenance. Claude's reported full context size and current input token count give an exact remaining/total context count when both are available; it is not the subscription token balance. FCC does not expose a universal token balance, so those rows explicitly say that the quota is unavailable. No generation request is sent for monitoring.
+**Unknown is not zero or unlimited.** Raw remaining tokens are not inferred from a quota percentage or a plan name. Context window, requests, spend and account rate-limit windows have distinct units and provenance. Claude's reported full context size and current input token count give an exact remaining/total context count when both are available; it is not the subscription token balance. FCC does not expose a universal token balance, so those rows explicitly say that the quota is unavailable. No generation request is sent for monitoring. FCC has a read-only provider/model picker in both modes and a searchable catalog with remaining percentage and token-total columns. Choosing a model changes the display only, not the actual FCC route.
 
 ## Install / run
 
