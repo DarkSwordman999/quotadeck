@@ -61,6 +61,32 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("secret-path", str(result.to_dict()))
         self.assertEqual(parse_claude_status({}).status, "unavailable")
 
+    def test_claude_exact_context_and_shared_quota_are_separate(self):
+        result = parse_claude_status({
+            "model":{"id":"real-model"},
+            "rate_limits":{"five_hour":{"used_percentage":25}},
+            "context_window":{"context_window_size":200000,
+                "total_input_tokens":32000,"used_percentage":20,
+                "current_usage":{"input_tokens":10000,"cache_creation_input_tokens":2000,
+                                 "cache_read_input_tokens":20000,"output_tokens":500}},
+        })
+        quota,context,*usage=result.metrics
+        self.assertEqual(quota.unit,"%")
+        self.assertEqual(quota.remaining_percent,75)
+        self.assertEqual((context.unit,context.used,context.limit,context.remaining),
+                         ("tokens",32000,200000,168000))
+        self.assertEqual(context.remaining_percent,84)
+        self.assertEqual(result.active_model,"real-model")
+        self.assertEqual(len(usage),4)
+        self.assertEqual(Snapshot.from_dict(result.to_dict()).active_model,"real-model")
+
+    def test_claude_no_fake_token_count_from_percent(self):
+        result=parse_claude_status({"context_window":{
+            "context_window_size":200000,"used_percentage":10,
+            "total_input_tokens":0,"current_usage":None}})
+        self.assertEqual(result.metrics[0].unit,"%")
+        self.assertEqual(result.metrics[0].remaining,90)
+
     def test_claude_subscriber(self):
         result = parse_claude_status(
             {
@@ -90,6 +116,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(result.metrics[0].used, 2)
         self.assertEqual(result.models[0].status, "active")
         self.assertEqual(len(result.models), 2)
+        self.assertEqual(result.active_model,"a/model-x")
 
     def test_openrouter_units(self):
         result = parse_openrouter(

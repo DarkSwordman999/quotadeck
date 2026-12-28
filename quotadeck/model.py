@@ -115,6 +115,8 @@ class Snapshot:
     models: tuple[ModelRow, ...] = ()
     note: str = ""
     stale: bool = False
+    active_model: str = ""
+    plan: str = ""
 
     def to_dict(self):
         return asdict(self)
@@ -132,6 +134,8 @@ class Snapshot:
             models=tuple(ModelRow(**row) for row in value.get("models", [])[:3000]),
             note=label(value.get("note"), "", 400),
             stale=bool(value.get("stale")),
+            active_model=label(value.get("active_model")),
+            plan=label(value.get("plan")),
         )
 
     def as_stale(self, note):

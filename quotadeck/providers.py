@@ -73,7 +73,8 @@ def parse_fcc(data):
         source,
         metrics=tuple(metrics),
         models=tuple(rows),
-        note=f"Active: {active}. Provider-specific quotas are not exposed by FCC.",
+        note=f"Selected route: {active}. Provider-specific quotas are not exposed by FCC.",
+        active_model=active,
     )
 
 
@@ -159,6 +160,7 @@ def parse_codex(data):
         src,
         metrics=tuple(metrics),
         note=f"Plan: {plan or 'not supplied'}. Quota windows are shared unless the server names another scope.",
+        plan=plan,
     )
 
 
@@ -236,7 +238,7 @@ def collect_codex(timeout=16):
                     "clientInfo": {
                         "name": "quotadeck",
                         "title": "QuotaDeck",
-                        "version": "0.1.0",
+                        "version": "0.2.0",
                     },
                     "capabilities": {"experimentalApi": False},
                 },
@@ -308,16 +310,42 @@ def parse_claude_status(data, observed=None):
         if isinstance(data.get("context_window"), dict)
         else {}
     )
-    if num(context.get("used_percentage")) is not None:
-        metrics.append(
-            Metric.percent(
-                "Context window",
-                "current session",
-                context["used_percentage"],
-                kind="context",
-                note="Not subscription quota",
-            )
-        )
+    # Full model context is distinct from auto-compaction percentage and subscription.
+    # Do not multiply a rounded provider percentage by a guessed token limit.
+    cap = num(context.get("context_window_size"))
+    usage = context.get("current_usage")
+    used = num(context.get("total_input_tokens"))
+    if used is None and isinstance(usage, dict):
+        pieces = [num(usage.get(k)) for k in (
+            "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"
+        )]
+        if all(x is not None for x in pieces):
+            used = sum(pieces)
+    if cap is not None and cap > 0 and used is not None and (
+        used > 0 or isinstance(usage, dict) and any(num(v) for v in usage.values())
+    ):
+        metrics.append(Metric(
+            "Context window", "current session", "tokens",
+            used=used, limit=cap, remaining=max(0.0,cap-used),
+            kind="context", note="Full model context; not subscription quota",
+        ))
+    elif num(context.get("used_percentage")) is not None:
+        metrics.append(Metric.percent(
+            "Context window", "current session", context["used_percentage"],
+            kind="context", note="Reported context/compaction percentage; exact tokens unavailable",
+        ))
+    if isinstance(usage, dict):
+        for field,title in (
+            ("input_tokens","Current input tokens"),
+            ("cache_creation_input_tokens","Cache creation tokens"),
+            ("cache_read_input_tokens","Cache read tokens"),
+            ("output_tokens","Last response output tokens"),
+        ):
+            n=num(usage.get(field))
+            if n is not None:
+                metrics.append(Metric(title,"current session","tokens",used=n,kind="usage",
+                                      note="Most recent API response; not quota"))
+
     model = data.get("model") if isinstance(data.get("model"), dict) else {}
     name = label(model.get("id"), label(model.get("display_name"), "current model"))
     return Snapshot(
@@ -335,6 +363,7 @@ def parse_claude_status(data, observed=None):
             ),
         ),
         note="Updated after a Claude Code response. Missing subscription windows are not zero.",
+        active_model=name,
     )
 
 
