@@ -3,10 +3,10 @@
   "category": "desktop",
   "ru": "Чёрно-красный виджет квот AI и подробное окно Codex, Claude Code и Free Claude Code.",
   "en": "Black-and-red AI quota overlay and detailed dashboard for Codex, Claude Code and Free Claude Code.",
-  "detailRu": "Независимые режимы виджета и окна, интерактивный выбор моделей FCC, информативная сводка доступности, 25 тестов. Неизвестные квоты не выдумываются.",
-  "detailEn": "Separate overlay and dashboard, interactive FCC model picker, informative availability summary, 25 tests. Unknown quotas are never invented.",
-  "whyRu": "Установить настоящий виджет, проверить безопасный сбор лимитов и изучить независимые read-only адаптеры.",
-  "whyEn": "Install the desktop widget, inspect safe quota tracking and explore independent read-only provider adapters.",
+  "detailRu": "Два режима, каталог моделей FCC, фактические остаток/лимит и время измерения, ручная кнопка проверки с подтверждением. Пассивный сбор без дополнительных запросов; 41 автотест, Windows/Linux CI.",
+  "detailEn": "Independent overlay and dashboard, FCC catalog, reported remaining/total and measurement time, confirmed manual check. Passive collection without additional requests; 41 tests, Windows/Linux CI.",
+  "whyRu": "Установить настоящий виджет, проверить фактические остатки и изучить независимые адаптеры без скрытого расходования квот.",
+  "whyEn": "Install the desktop widget, check reported quota counts and explore independent adapters without hidden quota consumption.",
   "previewPath": "docs/assets/preview-demo.png",
   "evidence": "docs/PROVIDERS.md"
 }
